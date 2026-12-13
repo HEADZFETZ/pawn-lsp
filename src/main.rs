@@ -11,7 +11,7 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     Completion, DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
-    SemanticTokensFullDeltaRequest, SemanticTokensFullRequest, SignatureHelpRequest,
+    SemanticTokensFullDeltaRequest, SemanticTokensFullRequest, SignatureHelpRequest, WorkspaceSymbolRequest,
 };
 use lsp_types::*;
 use parser::{Parsed, SymKind, Symbol};
@@ -506,6 +506,30 @@ impl<'a> Server<'a> {
         Some(out)
     }
 
+    fn workspace_symbols(&mut self, p: WorkspaceSymbolParams) -> Option<WorkspaceSymbolResponse> {
+        // graph() always adds open documents and main files, so any of them is a good start
+        let start = self.open.values().next().cloned().or_else(|| self.mains.iter().find_map(|m| self.load(m)))?;
+        let mut out = vec![];
+        for d in self.graph(&start) {
+            for s in d.p.all_symbols().filter(|s| s.kind != SymKind::Forward && fuzzy_match(&s.name, &p.query)) {
+                #[allow(deprecated)]
+                out.push(SymbolInformation {
+                    name: s.name.clone(),
+                    kind: symbol_kind(s.kind),
+                    tags: None,
+                    deprecated: None,
+                    location: Location::new(d.uri.clone(), range(&d.p, s.sel)),
+                    container_name: d.path.file_name().map(|f| f.to_string_lossy().into_owned()),
+                });
+                // shortcut: clients re-query while typing, so a cap keeps a vague query cheap; raise if results go missing
+                if out.len() >= 1000 {
+                    return Some(WorkspaceSymbolResponse::Flat(out));
+                }
+            }
+        }
+        Some(WorkspaceSymbolResponse::Flat(out))
+    }
+
     fn signature_help(&mut self, p: SignatureHelpParams) -> Option<SignatureHelp> {
         let (doc, off) = self.at(&p.text_document_position_params)?;
         let toks = &doc.p.tokens;
@@ -783,6 +807,7 @@ impl<'a> Server<'a> {
             References::METHOD => self.reply::<References>(req, Self::references),
             SignatureHelpRequest::METHOD => self.reply::<SignatureHelpRequest>(req, Self::signature_help),
             DocumentSymbolRequest::METHOD => self.reply::<DocumentSymbolRequest>(req, Self::document_symbols),
+            WorkspaceSymbolRequest::METHOD => self.reply::<WorkspaceSymbolRequest>(req, Self::workspace_symbols),
             SemanticTokensFullRequest::METHOD => self.reply::<SemanticTokensFullRequest>(req, Self::semantic_tokens),
             SemanticTokensFullDeltaRequest::METHOD => {
                 self.reply::<SemanticTokensFullDeltaRequest>(req, Self::semantic_tokens_delta)
@@ -852,6 +877,7 @@ fn run(conn: Connection) -> Result<()> {
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
+        workspace_symbol_provider: Some(OneOf::Left(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
             legend: SemanticTokensLegend {
                 token_types: TOKEN_TYPES.to_vec(),

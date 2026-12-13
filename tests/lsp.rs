@@ -124,6 +124,11 @@ fn end_to_end() {
         json!([3, 0, 4, 0, 0, 2, 8, 5, 4, 0, 1, 4, 7, 0, 1, 0, 8, 5, 4, 0, 0, 7, 9, 1, 0])
     );
 
+    let ws = c.request(12, "workspace/symbol", json!({"query": "sndmsg"}));
+    assert_eq!(ws[0]["name"], json!("SendMsg"), "{ws}");
+    assert!(ws[0]["location"]["uri"].as_str().unwrap().ends_with("include/a_test.inc"));
+    assert_eq!(ws.as_array().unwrap().len(), 1);
+
     // incremental edit, then a delta against the previous tokens: rename `count` -> `counter` in the call
     let id = sem["resultId"].as_str().unwrap().to_string();
     c.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": 2},
