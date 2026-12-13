@@ -161,36 +161,65 @@ impl Parsed {
 }
 
 fn match_brackets(src: &str, toks: &[Token]) -> (Vec<usize>, Vec<Diag>) {
+    let b = src.as_bytes();
     let mut m = vec![NONE; toks.len()];
-    let mut stacks: [Vec<usize>; 3] = Default::default();
+    let mut stack: Vec<usize> = vec![];
+    // open brackets at each enclosing #if: every #else/#elseif branch starts from there again
+    let mut ifs: Vec<Vec<usize>> = vec![];
     let mut diags = vec![];
+    let unclosed = |j: usize| {
+        let t = toks[j];
+        Diag { start: t.start, end: t.end, msg: format!("unclosed '{}'", &src[t.start..t.end]), error: false }
+    };
     for (i, t) in toks.iter().enumerate() {
+        if t.kind == Kind::Directive {
+            let kw = src[t.start + 1..t.end].trim_start();
+            let kw = &kw[..kw.bytes().take_while(u8::is_ascii_alphabetic).count()];
+            match kw {
+                "if" => ifs.push(stack.clone()),
+                "else" | "elseif" => {
+                    if let Some(snap) = ifs.last() {
+                        // `public a() {` #else `public b() {`: a bracket the branch left open ends at the #else
+                        let keep = stack.iter().zip(snap).take_while(|(x, y)| x == y).count();
+                        for &j in &stack[keep..] {
+                            m[j] = i;
+                        }
+                        stack = snap.clone();
+                    }
+                }
+                "endif" => {
+                    ifs.pop();
+                }
+                _ => {}
+            }
+            continue;
+        }
         if t.kind != Kind::Punct {
             continue;
         }
-        let c = src.as_bytes()[t.start];
-        let (k, open) = match c {
-            b'(' => (0, true),
-            b')' => (0, false),
-            b'[' => (1, true),
-            b']' => (1, false),
-            b'{' => (2, true),
-            b'}' => (2, false),
+        let c = b[t.start];
+        let want = match c {
+            b'(' | b'[' | b'{' => {
+                stack.push(i);
+                continue;
+            }
+            b')' => b'(',
+            b']' => b'[',
+            b'}' => b'{',
             _ => continue,
         };
-        if open {
-            stacks[k].push(i);
-        } else if let Some(j) = stacks[k].pop() {
-            m[i] = j;
-            m[j] = i;
-        } else {
-            diags.push(Diag { start: t.start, end: t.end, msg: format!("unmatched '{}'", c as char), error: false });
+        // one stack for all kinds, so `([)]` is reported; the closer still finds its opener below
+        match stack.iter().rposition(|&j| b[toks[j].start] == want) {
+            Some(p) => {
+                diags.extend(stack.drain(p + 1..).map(unclosed));
+                let j = stack.pop().unwrap();
+                m[i] = j;
+                m[j] = i;
+            }
+            None => diags.push(Diag { start: t.start, end: t.end, msg: format!("unmatched '{}'", c as char), error: false }),
         }
     }
-    for j in stacks.into_iter().flatten() {
-        let t = toks[j];
-        diags.push(Diag { start: t.start, end: t.end, msg: format!("unclosed '{}'", &src[t.start..t.end]), error: false });
-    }
+    diags.extend(stack.into_iter().map(unclosed));
     (m, diags)
 }
 
@@ -887,5 +916,17 @@ Float:operator+(Float:a, b) { return a; }
         let p = Parsed::new("main() { if (x) {\n}".into());
         assert_eq!(p.diags.len(), 1);
         assert_eq!(p.diags[0].msg, "unclosed '{'");
+        let p = Parsed::new("f() { a([)]; }".into());
+        assert_eq!(p.diags.iter().map(|d| d.msg.as_str()).collect::<Vec<_>>(), ["unclosed '['", "unmatched ']'"]);
+    }
+
+    #[test]
+    fn braces_split_by_if_else() {
+        let src = "#if defined A\npublic foo(a) {\n#else\npublic bar(a) {\n#endif\n    return 1;\n}\nstock After() {}\n";
+        let p = Parsed::new(src.into());
+        assert!(p.diags.is_empty(), "{:?}", p.diags.iter().map(|d| &d.msg).collect::<Vec<_>>());
+        for name in ["foo", "bar", "After"] {
+            find(&p, name);
+        }
     }
 }
