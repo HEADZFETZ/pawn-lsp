@@ -213,6 +213,17 @@ fn refs_in(p: &Parsed, name: &str, local: Option<(usize, usize)>) -> Vec<(usize,
     out
 }
 
+/// Token `i` is followed by the `:` of a `case A, B:` label or of `c ? x : y`, not by a tag colon.
+fn case_or_ternary(p: &Parsed, i: usize) -> bool {
+    p.tokens[..i]
+        .iter()
+        .rev()
+        .take(64)
+        .map(|t| &p.src[t.start..t.end])
+        .take_while(|s| !matches!(*s, ";" | "{" | "}"))
+        .any(|s| s == "case" || s == "?")
+}
+
 /// Single edit turning `old` into `new` (common prefix and suffix kept); offsets count integers.
 fn token_edit(old: &[SemanticToken], new: &[SemanticToken]) -> SemanticTokensEdit {
     let pre = old.iter().zip(new).take_while(|(a, b)| a == b).count();
@@ -899,7 +910,7 @@ impl<'a> Server<'a> {
                     SymKind::EnumMember => (T_ENUM_MEMBER, 0),
                     SymKind::Variable => (T_VARIABLE, 0),
                 }
-            } else if text(i + 1) == ":" && text(i + 2) != ":" && (matches!(name, "Float" | "bool") || !KEYWORDS.contains(&name)) && text(i.wrapping_sub(1)) != "case" {
+            } else if text(i + 1) == ":" && text(i + 2) != ":" && (matches!(name, "Float" | "bool") || !KEYWORDS.contains(&name)) && !case_or_ternary(p, i) {
                 (T_TYPE, 0) // tag such as Float: or Text3D:
             } else {
                 continue;
@@ -1204,6 +1215,15 @@ mod tests {
         assert_eq!(param_name("len = sizeof (output)"), Some("len"));
         assert_eq!(param_name("..."), None);
         assert_eq!(param_name("OPEN_MP_TAGS:..."), None);
+    }
+
+    #[test]
+    fn tag_colons() {
+        let p = Parsed::new("switch (x) { case CMD_A, CMD_B: y = c ? R : 0; } new Text3D:t;".into());
+        let at = |name: &str| p.tokens.iter().position(|t| &p.src[t.start..t.end] == name).unwrap();
+        assert!(case_or_ternary(&p, at("CMD_B")));
+        assert!(case_or_ternary(&p, at("R")));
+        assert!(!case_or_ternary(&p, at("Text3D")));
     }
 
     #[test]
