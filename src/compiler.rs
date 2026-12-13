@@ -32,29 +32,42 @@ pub struct CDiag {
 pub struct Running {
     pub child: Arc<Mutex<Child>>,
     dir: PathBuf,
-    out: PathBuf,
-    log: PathBuf,
+    /// private folder of this run: log and .amx
+    tmp: PathBuf,
 }
 
 /// Start pawncc; `tag` keeps files of overlapping runs apart.
 pub fn spawn(cfg: &CompilerCfg, file: &Path, includes: &[PathBuf], tag: u64) -> Result<Running, String> {
     let dir = file.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let base = std::env::temp_dir().join(format!("pawn-lsp-{}-{tag}", std::process::id()));
-    let (out, log) = (base.with_extension("amx"), base.with_extension("log"));
-    // output goes to a file, not a pipe: nobody has to drain it while waiting
-    let log_file = File::create(&log).map_err(|e| format!("pawn-lsp: {e}"))?;
-    let child = Command::new(&cfg.path)
-        .current_dir(&dir)
-        .arg(file)
-        .args(includes.iter().map(|p| format!("-i{}", p.display())))
-        .arg(format!("-o{}", out.display()))
-        .args(&cfg.args)
-        .stdin(Stdio::null())
-        .stdout(log_file.try_clone().map_err(|e| format!("pawn-lsp: {e}"))?)
-        .stderr(log_file)
-        .spawn()
-        .map_err(|e| format!("pawn-lsp: cannot run compiler '{}': {e}", cfg.path))?;
-    Ok(Running { child: Arc::new(Mutex::new(child)), dir, out, log })
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let tmp = std::env::temp_dir().join(format!("pawn-lsp-{}-{tag}-{nanos}", std::process::id()));
+    // created here, owner-only: nobody else can have planted a link where the log is opened
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&tmp).map_err(|e| format!("pawn-lsp: {e}"))?;
+    let out = tmp.join("out.amx");
+    let started = File::create(tmp.join("compile.log")).and_then(|log_file| {
+        // output goes to a file, not a pipe: nobody has to drain it while waiting
+        Command::new(&cfg.path)
+            .current_dir(&dir)
+            .arg(file)
+            .args(includes.iter().map(|p| format!("-i{}", p.display())))
+            .arg(format!("-o{}", out.display()))
+            .args(&cfg.args)
+            .stdin(Stdio::null())
+            .stdout(log_file.try_clone()?)
+            .stderr(log_file)
+            .spawn()
+    });
+    match started {
+        Ok(child) => Ok(Running { child: Arc::new(Mutex::new(child)), dir, tmp }),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            Err(format!("pawn-lsp: cannot run compiler '{}': {e}", cfg.path))
+        }
+    }
 }
 
 impl Running {
@@ -67,9 +80,8 @@ impl Running {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let text = std::fs::read(&self.log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let _ = std::fs::remove_file(&self.out);
-        let _ = std::fs::remove_file(&self.log);
+        let text = std::fs::read(self.tmp.join("compile.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&self.tmp);
         text.lines().filter_map(|l| parse_line(l, &self.dir)).collect()
     }
 }
@@ -95,6 +107,16 @@ pub fn parse_line(line: &str, dir: &Path) -> Option<CDiag> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_start_leaves_no_files() {
+        let cfg = CompilerCfg { path: "pawn-lsp-no-such-compiler".into(), args: vec![], main: None };
+        let tag = u64::MAX - u64::from(std::process::id());
+        assert!(spawn(&cfg, Path::new("gm.pwn"), &[], tag).is_err());
+        let prefix = format!("pawn-lsp-{}-{tag}-", std::process::id());
+        let left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(&prefix));
+        assert!(!left);
+    }
 
     #[test]
     fn parses_pawncc_output() {
