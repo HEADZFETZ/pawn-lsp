@@ -10,7 +10,7 @@ use lsp_types::notification::{
     PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
-    Completion, DocumentHighlightRequest, DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
+    Completion, DocumentHighlightRequest, DocumentSymbolRequest, GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _,
     SemanticTokensFullDeltaRequest, SemanticTokensFullRequest, SignatureHelpRequest, WorkspaceSymbolRequest,
 };
 use lsp_types::*;
@@ -165,6 +165,24 @@ fn offset_in(text: &str, pos: Position) -> usize {
         n += c.len_utf16() as u32;
     }
     text.len()
+}
+
+/// Name in a parameter text: `const &Float:pos[3] = 0` -> `pos`; None for `...`.
+fn param_name(text: &str) -> Option<&str> {
+    let mut t = text.trim();
+    loop {
+        if let Some(r) = t.strip_prefix("const ").or_else(|| t.strip_prefix('&')) {
+            t = r.trim_start();
+        } else if t.starts_with('{') {
+            t = t[t.find('}')? + 1..].trim_start().strip_prefix(':')?.trim_start();
+        } else {
+            let n = t.bytes().take_while(|&b| lexer::is_ident(b)).count();
+            match t[n..].strip_prefix(':') {
+                Some(r) if n > 0 => t = r.trim_start(),
+                _ => return (n > 0).then(|| &t[..n]),
+            }
+        }
+    }
 }
 
 /// Occurrences of `name` in one file: of the local declared at `local`, or of the global (not shadowed).
@@ -538,6 +556,71 @@ impl<'a> Server<'a> {
         Some(WorkspaceSymbolResponse::Flat(out))
     }
 
+    /// Parameter names before call arguments: `SendClientMessage(playerid: 0, color: -1, ...)`.
+    fn inlay_hints(&mut self, p: InlayHintParams) -> Option<Vec<InlayHint>> {
+        let doc = self.doc(&p.text_document.uri)?;
+        let pp = &doc.p;
+        let (a, b) = (pp.offset(p.range.start.line, p.range.start.character), pp.offset(p.range.end.line, p.range.end.character));
+        let graph = self.graph(&doc);
+        let mut funcs: HashMap<&str, &Symbol> = HashMap::new();
+        for d in &graph {
+            for s in d.p.all_symbols().filter(|s| matches!(s.kind, SymKind::Function | SymKind::Native | SymKind::Forward)) {
+                funcs.entry(&s.name).and_modify(|e| if e.kind == SymKind::Forward { *e = s }).or_insert(s);
+            }
+        }
+        let toks = &pp.tokens;
+        let text = |j: usize| toks.get(j).map_or("", |t| &pp.src[t.start..t.end]);
+        let is_punct = |j: usize| toks.get(j).is_some_and(|t| t.kind == lexer::Kind::Punct);
+        let declared_here: HashSet<usize> = pp.all_symbols().map(|s| s.sel.0).collect();
+        let mut out = vec![];
+        for i in toks.partition_point(|t| t.end < a)..toks.len() {
+            let t = toks[i];
+            if t.start > b {
+                break;
+            }
+            if t.kind != lexer::Kind::Ident || text(i + 1) != "(" || declared_here.contains(&t.start) {
+                continue;
+            }
+            let Some(f) = funcs.get(&pp.src[t.start..t.end]) else { continue };
+            let names: Vec<Option<&str>> = f.params.iter().map(|p| param_name(p)).collect();
+            let (mut j, mut depth, mut arg, mut arg_start) = (i + 2, 0, 0, Some(i + 2));
+            while j < toks.len() && toks[j].kind != lexer::Kind::Directive {
+                let tx = if is_punct(j) { text(j) } else { "" };
+                if arg_start == Some(j) && tx != ")" {
+                    arg_start = None;
+                    if let Some(Some(n)) = names.get(arg) {
+                        let same = text(j) == *n && matches!(text(j + 1), "," | ")");
+                        if !same {
+                            let (l, c) = pp.pos(toks[j].start);
+                            out.push(InlayHint {
+                                position: Position::new(l, c),
+                                label: InlayHintLabel::String(format!("{n}:")),
+                                kind: Some(InlayHintKind::PARAMETER),
+                                text_edits: None,
+                                tooltip: None,
+                                padding_left: None,
+                                padding_right: Some(true),
+                                data: None,
+                            });
+                        }
+                    }
+                }
+                match tx {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" if depth > 0 => depth -= 1,
+                    ")" | ";" => break,
+                    "," if depth == 0 => {
+                        arg += 1;
+                        arg_start = Some(j + 1);
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+        }
+        Some(out)
+    }
+
     fn signature_help(&mut self, p: SignatureHelpParams) -> Option<SignatureHelp> {
         let (doc, off) = self.at(&p.text_document_position_params)?;
         let toks = &doc.p.tokens;
@@ -814,6 +897,7 @@ impl<'a> Server<'a> {
             GotoDefinition::METHOD => self.reply::<GotoDefinition>(req, Self::definition),
             References::METHOD => self.reply::<References>(req, Self::references),
             DocumentHighlightRequest::METHOD => self.reply::<DocumentHighlightRequest>(req, Self::document_highlight),
+            InlayHintRequest::METHOD => self.reply::<InlayHintRequest>(req, Self::inlay_hints),
             SignatureHelpRequest::METHOD => self.reply::<SignatureHelpRequest>(req, Self::signature_help),
             DocumentSymbolRequest::METHOD => self.reply::<DocumentSymbolRequest>(req, Self::document_symbols),
             WorkspaceSymbolRequest::METHOD => self.reply::<WorkspaceSymbolRequest>(req, Self::workspace_symbols),
@@ -886,6 +970,7 @@ fn run(conn: Connection) -> Result<()> {
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
+        inlay_hint_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
         workspace_symbol_provider: Some(OneOf::Left(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
@@ -948,6 +1033,16 @@ mod tests {
 
     fn r(l1: u32, c1: u32, l2: u32, c2: u32) -> Option<Range> {
         Some(Range::new(Position::new(l1, c1), Position::new(l2, c2)))
+    }
+
+    #[test]
+    fn param_names() {
+        assert_eq!(param_name("playerid"), Some("playerid"));
+        assert_eq!(param_name("const &Float:pos[3] = 0"), Some("pos"));
+        assert_eq!(param_name("{Float, _}:value"), Some("value"));
+        assert_eq!(param_name("len = sizeof (output)"), Some("len"));
+        assert_eq!(param_name("..."), None);
+        assert_eq!(param_name("OPEN_MP_TAGS:..."), None);
     }
 
     #[test]

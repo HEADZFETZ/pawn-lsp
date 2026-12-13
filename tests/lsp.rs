@@ -128,6 +128,13 @@ fn end_to_end() {
     let lines: Vec<u64> = hl.as_array().unwrap().iter().map(|h| h["range"]["start"]["line"].as_u64().unwrap()).collect();
     assert_eq!(lines, [5, 6], "{hl}");
 
+    let hints = c.request(14, "textDocument/inlayHint", json!({"textDocument": {"uri": uri},
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 8, "character": 0}}}));
+    let got: Vec<(u64, u64, &str)> = hints.as_array().unwrap().iter()
+        .map(|h| (h["position"]["line"].as_u64().unwrap(), h["position"]["character"].as_u64().unwrap(), h["label"].as_str().unwrap()))
+        .collect();
+    assert_eq!(got, [(6, 12, "playerid:"), (6, 19, "color:"), (6, 30, "msg:")]);
+
     let ws = c.request(12, "workspace/symbol", json!({"query": "sndmsg"}));
     assert_eq!(ws[0]["name"], json!("SendMsg"), "{ws}");
     assert!(ws[0]["location"]["uri"].as_str().unwrap().ends_with("include/a_test.inc"));
