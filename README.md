@@ -92,7 +92,7 @@ vim.api.nvim_create_autocmd('FileType', { pattern = 'pawn', callback = function(
 end })
 ```
 
-Older Neovim: same table via `vim.lsp.start({ name = 'pawn_lsp', cmd = { 'pawn-lsp' }, root_dir = vim.fs.root(0, { '.git' }), init_options = {...} })`
+Neovim 0.10: same table via `vim.lsp.start({ name = 'pawn_lsp', cmd = { 'pawn-lsp' }, root_dir = vim.fs.root(0, { '.git' }), init_options = {...} })`
 in a `FileType pawn` autocmd.
 
 ## Vim
