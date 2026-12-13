@@ -72,12 +72,9 @@ fn find_mains(root: &Path, cfg: &Config) -> Vec<PathBuf> {
     let json = |f: &str| std::fs::read(root.join(f)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     // open.mp / SA-MP name scripts without folder and extension: "nova_network 1"
     let gamemode = |name: &str| root.join("gamemodes").join(name.split_whitespace().next().unwrap_or("")).with_extension("pwn");
-    let mut mains: Vec<PathBuf> = cfg
-        .main_file
-        .iter()
-        .chain(cfg.compiler.as_ref().and_then(|c| c.main.as_ref()))
-        .map(|m| root.join(m))
-        .collect();
+    // `compiler.main` only stands in for an unset `mainFile`; it stays the compile target either way
+    let mut mains: Vec<PathBuf> =
+        cfg.main_file.as_ref().or(cfg.compiler.as_ref().and_then(|c| c.main.as_ref())).map(|m| root.join(m)).into_iter().collect();
     if mains.is_empty() {
         if let Some(list) = json("config.json").and_then(|c| c["pawn"]["main_scripts"].as_array().cloned()) {
             mains.extend(list.iter().filter_map(|v| v.as_str()).map(gamemode));
