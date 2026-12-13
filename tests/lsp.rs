@@ -1,0 +1,152 @@
+//! Drives the real binary over stdio like an editor would.
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+struct Client {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    notifications: Vec<Value>,
+}
+
+impl Client {
+    fn send(&mut self, v: Value) {
+        let s = v.to_string();
+        write!(self.stdin, "Content-Length: {}\r\n\r\n{}", s.len(), s).unwrap();
+        self.stdin.flush().unwrap();
+    }
+    fn read(&mut self) -> Value {
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            self.stdout.read_line(&mut line).unwrap();
+            let line = line.trim();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                len = n.parse().unwrap();
+            }
+        }
+        let mut buf = vec![0; len];
+        self.stdout.read_exact(&mut buf).unwrap();
+        serde_json::from_slice(&buf).unwrap()
+    }
+    fn request(&mut self, id: i64, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let m = self.read();
+            if m.get("id") == Some(&json!(id)) {
+                return m["result"].clone();
+            }
+            self.notifications.push(m);
+        }
+    }
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+}
+
+#[test]
+fn end_to_end() {
+    let dir = std::env::temp_dir().join(format!("pawn-lsp-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("include")).unwrap();
+    std::fs::write(
+        dir.join("include/a_test.inc"),
+        "/// Sends a message.\nnative SendMsg(playerid, color, const msg[]);\n#define COLOR_RED 0xFF0000FF\n",
+    )
+    .unwrap();
+    let main = dir.join("gm.pwn");
+    let src = "#include <a_test>\n#include <missing>\n\nmain()\n{\n    new count = 1;\n    SendMsg(count, COLOR_RED, \"hi\");\n}\n";
+    std::fs::write(&main, src).unwrap();
+    let uri = url_of(&main);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pawn-lsp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut c = Client { child, stdin, stdout, notifications: vec![] };
+
+    let init = c.request(1, "initialize", json!({"capabilities": {}, "rootUri": url_of(&dir)}));
+    assert_eq!(init["capabilities"]["hoverProvider"], json!(true));
+    c.notify("initialized", json!({}));
+    c.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "pawn", "version": 1, "text": src}}));
+
+    let pos = |line: u32, character: u32| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
+
+    // completion sees includes, locals and keywords
+    let comp = c.request(2, "textDocument/completion", pos(6, 4));
+    let labels = |comp: &Value| -> Vec<String> {
+        comp["items"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap().to_string()).collect()
+    };
+    let all = labels(&comp);
+    for want in ["SendMsg", "COLOR_RED", "count", "main", "new"] {
+        assert!(all.iter().any(|l| l == want), "{want} missing from {all:?}");
+    }
+    // cursor after "Se": list is filtered server-side
+    let some = labels(&c.request(20, "textDocument/completion", pos(6, 6)));
+    assert!(some.contains(&"SendMsg".to_string()) && !some.contains(&"COLOR_RED".to_string()), "{some:?}");
+
+    // word inside a directive with no symbol behind it (`a_test` in #include)
+    let hover = c.request(21, "textDocument/hover", pos(0, 12));
+    assert!(hover.is_null(), "{hover}");
+
+    // hover on native from include
+    let hover = c.request(3, "textDocument/hover", pos(6, 6));
+    let text = hover["contents"]["value"].as_str().unwrap();
+    assert!(text.contains("native SendMsg(playerid, color, const msg[])"), "{text}");
+    assert!(text.contains("Sends a message.") && text.contains("a_test.inc"), "{text}");
+
+    // definition jumps into the include file
+    let def = c.request(4, "textDocument/definition", pos(6, 6));
+    assert!(def[0]["uri"].as_str().unwrap().ends_with("include/a_test.inc"), "{def}");
+    assert_eq!(def[0]["range"]["start"]["line"], json!(1));
+
+    // definition of a local
+    let def = c.request(5, "textDocument/definition", pos(6, 13));
+    assert_eq!(def[0]["range"]["start"], json!({"line": 5, "character": 8}));
+
+    // signature help after the first comma
+    let sig = c.request(6, "textDocument/signatureHelp", pos(6, 19));
+    assert_eq!(sig["signatures"][0]["label"], json!("native SendMsg(playerid, color, const msg[])"));
+    assert_eq!(sig["activeParameter"], json!(1));
+
+    // references of local
+    let refs = c.request(7, "textDocument/references", json!({"textDocument": {"uri": uri}, "position": {"line": 5, "character": 9}, "context": {"includeDeclaration": true}}));
+    assert_eq!(refs.as_array().unwrap().len(), 2);
+
+    let syms = c.request(8, "textDocument/documentSymbol", json!({"textDocument": {"uri": uri}}));
+    assert_eq!(syms[0]["name"], json!("main"));
+
+    // semantic tokens: [deltaLine, deltaStart, length, type, modifiers]
+    // main=function, count=variable, SendMsg=function+defaultLibrary (native), COLOR_RED=macro
+    let sem = c.request(10, "textDocument/semanticTokens/full", json!({"textDocument": {"uri": uri}}));
+    assert_eq!(
+        sem["data"],
+        json!([3, 0, 4, 0, 0, 2, 8, 5, 4, 0, 1, 4, 7, 0, 1, 0, 8, 5, 4, 0, 0, 7, 9, 1, 0])
+    );
+
+    // diagnostics: only the missing include
+    let diag = c.notifications.iter().find(|n| n["method"] == "textDocument/publishDiagnostics").unwrap();
+    let msgs: Vec<&str> = diag["params"]["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap()).collect();
+    assert_eq!(msgs, ["cannot find include file \"missing\""]);
+
+    c.request(9, "shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn url_of(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
