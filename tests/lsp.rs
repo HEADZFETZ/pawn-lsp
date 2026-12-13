@@ -63,14 +63,7 @@ fn end_to_end() {
     std::fs::write(&main, src).unwrap();
     let uri = url_of(&main);
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pawn-lsp"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdin = child.stdin.take().unwrap();
-    let stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut c = Client { child, stdin, stdout, notifications: vec![] };
+    let mut c = spawn_client();
 
     let init = c.request(1, "initialize", json!({"capabilities": {}, "rootUri": url_of(&dir)}));
     assert_eq!(init["capabilities"]["hoverProvider"], json!(true));
@@ -137,6 +130,50 @@ fn end_to_end() {
     assert_eq!(msgs, ["cannot find include file \"missing\""]);
 
     c.request(9, "shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn spawn_client() -> Client {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pawn-lsp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    Client { child, stdin, stdout, notifications: vec![] }
+}
+
+/// A module opened on its own sees the gamemode that includes it (found via open.mp config.json).
+#[test]
+fn module_sees_main_file() {
+    let dir = std::env::temp_dir().join(format!("pawn-lsp-main-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("gamemodes")).unwrap();
+    std::fs::create_dir_all(dir.join("include")).unwrap();
+    std::fs::write(dir.join("config.json"), r#"{"pawn": {"main_scripts": ["gm 1"]}}"#).unwrap();
+    std::fs::write(dir.join("include/lib.inc"), "native LibCall();
+").unwrap();
+    std::fs::write(dir.join("gamemodes/gm.pwn"), "#include <lib>
+new gMoney[100];
+#include \"mod.inc\"
+").unwrap();
+    let module = dir.join("gamemodes/mod.inc");
+    let src = "stock GiveMoney(playerid) { gMoney[playerid]++; LibCall(); }
+";
+    std::fs::write(&module, src).unwrap();
+    let uri = url_of(&module);
+
+    let mut c = spawn_client();
+    c.request(1, "initialize", json!({"capabilities": {}, "rootUri": url_of(&dir)}));
+    c.notify("initialized", json!({}));
+    c.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "pawn", "version": 1, "text": src}}));
+    let def = c.request(2, "textDocument/definition", json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 30}}));
+    assert!(def[0]["uri"].as_str().unwrap().ends_with("gamemodes/gm.pwn"), "{def}");
+    let hover = c.request(3, "textDocument/hover", json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 50}}));
+    assert!(hover["contents"]["value"].as_str().unwrap().contains("native LibCall()"), "{hover}");
+    c.request(4, "shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);
