@@ -28,6 +28,7 @@ syn region pawnString start=+"+ skip=+\\\\\|\\"\|\\$+ end=+"\|$+ contains=pawnEs
 syn match  pawnChar   "'\%(\\.\|[^\\']\)\{-1,4}'"
 
 syn region pawnComment     start="/\*" end="\*/" contains=pawnTodo,@Spell
+syn sync ccomment pawnComment
 syn match  pawnLineComment "//.*$" contains=pawnTodo,@Spell
 
 syn match pawnPreProc  "^\s*#\s*\%(define\|undef\|if\|elseif\|else\|endif\|endinput\|error\|warning\|pragma\|assert\|emit\|line\|section\|file\)\>"
