@@ -50,6 +50,8 @@ const T_VARIABLE: u32 = 4;
 const T_PARAMETER: u32 = 5;
 /// bit 0: natives
 const M_DEFAULT_LIBRARY: u32 = 1;
+/// above this many tokens a document gets the reduced set (see `token_data`)
+const MAX_FULL_TOKENS: usize = 50_000;
 
 const DIRECTIVES: &[&str] = &[
     "include", "tryinclude", "define", "undef", "if", "elseif", "else", "endif", "endinput", "error", "warning",
@@ -647,6 +649,11 @@ impl<'a> Server<'a> {
                 continue;
             };
             out.push((t.start, t.end, class.0, class.1));
+        }
+        // Neovim 0.11 rebuilds its whole token array on every update, even for a delta (~200 ms at 300k tokens).
+        // For huge files keep only what the syntax file cannot know: natives, macros, enum members.
+        if out.len() > MAX_FULL_TOKENS {
+            out.retain(|&(_, _, ty, m)| ty == T_MACRO || ty == T_ENUM_MEMBER || m & M_DEFAULT_LIBRARY != 0);
         }
         out.sort_by_key(|o| o.0);
         let (mut line, mut col) = (0, 0);
