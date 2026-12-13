@@ -11,7 +11,11 @@ function! s:DetectInc() abort
   if l:head =~# '\v#\s*(declare|local|macro)>|\<\?php'
     return
   endif
-  if l:head =~# '\v<(native|forward|stock|public|new|enum)>|<playerid>|#\s*(try)?include\s*[<"]'
+  " declarations at a line start, SA-MP/open.mp headers or a Float: tag; bare words like `new` or `enum`
+  " also appear in C, TableGen or comments
+  if l:head =~# '\v(^|\n)\s*(native|forward|stock|public)\s+(\k+:)?[A-Za-z_@][A-Za-z0-9_@]*\s*\('
+        \ || l:head =~# '\v#\s*(try)?include\s*[<"](a_samp|a_npc|open\.mp|omp)>'
+        \ || l:head =~# '\v<Float:\k'
     set filetype=pawn
   endif
 endfunction

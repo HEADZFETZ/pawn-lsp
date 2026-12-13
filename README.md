@@ -59,7 +59,7 @@ cargo install --path .     # installs `pawn-lsp` into ~/.cargo/bin
 
 ## Syntax highlighting (Vim and Neovim)
 
-`editors/vim` is a small plugin: filetype detection (`*.pwn`, `*.pawn`, and `*.inc` inside `pawno/`, `qawno/`, `gamemodes/`, `filterscripts/`, `dependencies/` or that read like PAWN),
+`editors/vim` is a small plugin: filetype detection (`*.pwn`, `*.pawn`, and `*.inc` inside `pawno/`, `qawno/`, `gamemodes/`, `filterscripts/`, `dependencies/`, or that start a line with a `native`/`forward`/`stock`/`public` declaration, include `a_samp`/`open.mp` or use a `Float:` tag),
 syntax file (keywords, tags like `Float:`, strings with `%d` format specifiers and `{FF0000}` colour codes, `%0` macro
 arguments, preprocessor) and `commentstring`. It works without the LSP; the semantic tokens of pawn-lsp refine it.
 
