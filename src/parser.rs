@@ -68,6 +68,7 @@ pub struct Diag {
 pub struct Parsed {
     pub src: String,
     pub tokens: Vec<Token>,
+    pub comments: Vec<(usize, usize)>,
     pub symbols: Vec<Symbol>,
     pub locals: Vec<Local>,
     pub includes: Vec<Include>,
@@ -96,7 +97,7 @@ impl Parsed {
         p.run();
         let P { symbols, locals, includes, .. } = p;
         let lines = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        Parsed { src, tokens: lexed.tokens, symbols, locals, includes, diags, lines }
+        Parsed { src, tokens: lexed.tokens, comments: lexed.comments, symbols, locals, includes, diags, lines }
     }
 
     /// All symbols including enum members.

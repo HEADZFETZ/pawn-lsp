@@ -10,7 +10,7 @@ use lsp_types::notification::{
     PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
-    Completion, DocumentHighlightRequest, DocumentSymbolRequest, GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _,
+    Completion, DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest, GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _,
     SemanticTokensFullDeltaRequest, SemanticTokensFullRequest, SignatureHelpRequest, WorkspaceSymbolRequest,
 };
 use lsp_types::*;
@@ -621,6 +621,34 @@ impl<'a> Server<'a> {
         Some(out)
     }
 
+    fn folding_ranges(&mut self, p: FoldingRangeParams) -> Option<Vec<FoldingRange>> {
+        let doc = self.doc(&p.text_document.uri)?;
+        let pp = &doc.p;
+        let fold = |s: usize, e: usize, kind: FoldingRangeKind| {
+            let (a, b) = (pp.pos(s).0, pp.pos(e).0);
+            // keep the closing line visible: `}` or `*/`
+            (b > a + 1).then(|| FoldingRange {
+                start_line: a,
+                start_character: None,
+                end_line: b - 1,
+                end_character: None,
+                kind: Some(kind),
+                collapsed_text: None,
+            })
+        };
+        let mut out = vec![];
+        let mut open = vec![];
+        for t in pp.tokens.iter().filter(|t| t.kind == lexer::Kind::Punct) {
+            match &pp.src[t.start..t.end] {
+                "{" => open.push(t.start),
+                "}" => out.extend(open.pop().and_then(|s| fold(s, t.start, FoldingRangeKind::Region))),
+                _ => {}
+            }
+        }
+        out.extend(pp.comments.iter().filter(|c| pp.src[c.0..].starts_with("/*")).filter_map(|c| fold(c.0, c.1, FoldingRangeKind::Comment)));
+        Some(out)
+    }
+
     fn signature_help(&mut self, p: SignatureHelpParams) -> Option<SignatureHelp> {
         let (doc, off) = self.at(&p.text_document_position_params)?;
         let toks = &doc.p.tokens;
@@ -897,6 +925,7 @@ impl<'a> Server<'a> {
             GotoDefinition::METHOD => self.reply::<GotoDefinition>(req, Self::definition),
             References::METHOD => self.reply::<References>(req, Self::references),
             DocumentHighlightRequest::METHOD => self.reply::<DocumentHighlightRequest>(req, Self::document_highlight),
+            FoldingRangeRequest::METHOD => self.reply::<FoldingRangeRequest>(req, Self::folding_ranges),
             InlayHintRequest::METHOD => self.reply::<InlayHintRequest>(req, Self::inlay_hints),
             SignatureHelpRequest::METHOD => self.reply::<SignatureHelpRequest>(req, Self::signature_help),
             DocumentSymbolRequest::METHOD => self.reply::<DocumentSymbolRequest>(req, Self::document_symbols),
@@ -971,6 +1000,7 @@ fn run(conn: Connection) -> Result<()> {
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
         inlay_hint_provider: Some(OneOf::Left(true)),
+        folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
         workspace_symbol_provider: Some(OneOf::Left(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {

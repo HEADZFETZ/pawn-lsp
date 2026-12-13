@@ -135,6 +135,10 @@ fn end_to_end() {
         .collect();
     assert_eq!(got, [(6, 12, "playerid:"), (6, 19, "color:"), (6, 30, "msg:")]);
 
+    // main() body: `{` on line 4, `}` on line 7 stays visible
+    let folds = c.request(15, "textDocument/foldingRange", json!({"textDocument": {"uri": uri}}));
+    assert_eq!(folds, json!([{"startLine": 4, "endLine": 6, "kind": "region"}]));
+
     let ws = c.request(12, "workspace/symbol", json!({"query": "sndmsg"}));
     assert_eq!(ws[0]["name"], json!("SendMsg"), "{ws}");
     assert!(ws[0]["location"]["uri"].as_str().unwrap().ends_with("include/a_test.inc"));
