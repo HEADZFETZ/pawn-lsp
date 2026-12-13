@@ -400,15 +400,12 @@ impl<'a> Server<'a> {
     }
 
     fn resolve_uncached(&self, from: &Path, inc: &parser::Include) -> Option<PathBuf> {
-        let dir = from.parent().map(Path::to_path_buf);
+        // like pawncc: `"file"` next to the source first, `<file>` only via the include paths
         let mut bases: Vec<PathBuf> = vec![];
         if !inc.system {
-            bases.extend(dir.clone());
+            bases.extend(from.parent().map(Path::to_path_buf));
         }
         bases.extend(self.include_paths.iter().cloned());
-        if inc.system {
-            bases.extend(dir);
-        }
         let rel = inc.path.replace('\\', "/");
         for b in &bases {
             for ext in ["", ".inc", ".p", ".pawn", ".pwn"] {
