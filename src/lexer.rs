@@ -68,6 +68,9 @@ pub fn lex(src: &str) -> Lexed {
         }
         let at_line_start = line_start;
         line_start = false;
+        // raw string `\"C:\dir\"` (also `!\"..."` / `\!"..."`): backslashes inside are plain text
+        let pre = b[i..].iter().take(2).take_while(|&&x| x == b'\\' || x == b'!').count();
+        let raw = b[i..i + pre].contains(&b'\\') && b.get(i + pre) == Some(&b'"');
         let kind = if c == b'#' && at_line_start {
             let mut in_str = false;
             while i < n && b[i] != b'\n' {
@@ -85,15 +88,16 @@ pub fn lex(src: &str) -> Lexed {
             }
             i = i.min(n);
             Kind::Directive
-        } else if c == b'"' || c == b'\'' {
-            i += 1;
+        } else if c == b'"' || c == b'\'' || raw {
+            let q = if raw { b'"' } else { c };
+            i += if raw { pre + 1 } else { 1 };
             let mut closed = false;
             while i < n {
                 match b[i] {
-                    b'\\' if b.get(i + 1) == Some(&b'\r') => i += 3,
-                    b'\\' => i += 2,
+                    b'\\' if !raw && b.get(i + 1) == Some(&b'\r') => i += 3,
+                    b'\\' if !raw => i += 2,
                     b'\n' => break,
-                    x if x == c => {
+                    x if x == q => {
                         i += 1;
                         closed = true;
                         break;
@@ -103,10 +107,10 @@ pub fn lex(src: &str) -> Lexed {
             }
             i = i.min(n);
             if !closed {
-                let what = if c == b'"' { "string" } else { "character literal" };
+                let what = if q == b'"' { "string" } else { "character literal" };
                 out.errors.push((start, i, format!("unterminated {what}")));
             }
-            if c == b'"' { Kind::Str } else { Kind::Char }
+            if q == b'"' { Kind::Str } else { Kind::Char }
         } else if c.is_ascii_digit() {
             while i < n
                 && (is_ident(b[i])
@@ -183,6 +187,14 @@ mod tests {
         let l = lex(src);
         assert_eq!(&src[l.tokens[0].start..l.tokens[0].end], "#define A(%0) \\\n  (%0 + 1)");
         assert_eq!(l.errors.len(), 2);
+    }
+
+    #[test]
+    fn raw_strings() {
+        let src = r#"p(\"C:\samp\", !\"a\", "b\"c");"#;
+        assert!(lex(src).errors.is_empty());
+        let strs: Vec<_> = kinds(src).into_iter().filter(|k| k.0 == Kind::Str).map(|k| k.1).collect();
+        assert_eq!(strs, [r#"\"C:\samp\""#, r#"!\"a\""#, r#""b\"c""#]);
     }
 
     #[test]
