@@ -139,14 +139,7 @@ impl Parsed {
 
     pub fn offset(&self, line: u32, col: u32) -> usize {
         let Some(&ls) = self.lines.get(line as usize) else { return self.src.len() };
-        let mut n = 0;
-        for (i, c) in self.src[ls..].char_indices() {
-            if n >= col || c == '\n' {
-                return ls + i;
-            }
-            n += c.len_utf16() as u32;
-        }
-        self.src.len()
+        ls + col_offset(&self.src[ls..], col)
     }
 
     pub fn line_start(&self, off: usize) -> usize {
@@ -158,6 +151,18 @@ impl Parsed {
         let end = self.src[ls..].find('\n').map_or(self.src.len(), |e| ls + e);
         self.src[ls..end].trim_end_matches('\r').encode_utf16().count() as u32
     }
+}
+
+/// Byte index of utf-16 column `col` in `line` (text from a line start on); clamps before `\n` or `\r\n`.
+pub fn col_offset(line: &str, col: u32) -> usize {
+    let mut n = 0;
+    for (i, c) in line.char_indices() {
+        if n >= col || c == '\n' || (c == '\r' && line[i + 1..].starts_with('\n')) {
+            return i;
+        }
+        n += c.len_utf16() as u32;
+    }
+    line.len()
 }
 
 fn match_brackets(src: &str, toks: &[Token]) -> (Vec<usize>, Vec<Diag>) {
@@ -899,6 +904,7 @@ Float:operator+(Float:a, b) { return a; }
         assert_eq!(p.pos(off), (1, 3));
         assert_eq!(p.offset(1, 3), off);
         assert_eq!(p.offset(1, 99), p.src.len() - 1);
+        assert_eq!(Parsed::new("ab\r\nc".into()).offset(0, 99), 2);
         assert_eq!(p.line_len(1), 4);
         assert_eq!(p.ident_at(off + 1), Some((off, off + 1)));
         let p = Parsed::new("#define A (MAX_X+1)\nf(b)".into());

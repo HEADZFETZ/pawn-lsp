@@ -157,14 +157,7 @@ fn offset_in(text: &str, pos: Position) -> usize {
             None => return text.len(),
         }
     }
-    let mut n = 0;
-    for (i, c) in text[start..].char_indices() {
-        if n >= pos.character || c == '\n' {
-            return start + i;
-        }
-        n += c.len_utf16() as u32;
-    }
-    text.len()
+    start + parser::col_offset(&text[start..], pos.character)
 }
 
 /// Name in a parameter text: `const &Float:pos[3] = 0` -> `pos`; None for `...`.
@@ -1236,5 +1229,8 @@ new");
         assert_eq!(t, "abäö yy!");
         apply_change(&mut t, None, "full");
         assert_eq!(t, "full");
+        let mut t = String::from("ab\r\nc");
+        apply_change(&mut t, r(0, 99, 0, 99), "!"); // clamped before \r\n
+        assert_eq!(t, "ab!\r\nc");
     }
 }
