@@ -913,7 +913,7 @@ Float:operator+(Float:a, b) { return a; }
     #[ignore]
     fn real_includes() {
         let dir = std::env::var("PAWN_INCLUDE_DIR").expect("set PAWN_INCLUDE_DIR");
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
+        for e in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()) {
             let src = String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned();
             let p = Parsed::new(src);
             let count = |k: SymKind| p.all_symbols().filter(|s| s.kind == k).count();
