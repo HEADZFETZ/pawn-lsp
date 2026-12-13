@@ -358,15 +358,27 @@ impl<'a> P<'a> {
             } else if self.is(i, "{") {
                 i = self.body(i);
             } else if self.ident(i) {
-                i = self.decl(i);
+                i = self.decl(i).max(i + 1);
             } else {
                 i += 1;
             }
         }
     }
 
+    /// A declaration keyword at the start of a line: it ends the statement before it, whose `;` is optional.
+    fn new_decl(&self, i: usize) -> bool {
+        const KW: [&str; 7] = ["native", "forward", "stock", "public", "static", "new", "enum"];
+        i > 0
+            && self.ident(i)
+            && KW.contains(&self.text(i))
+            && self.src[self.toks[i - 1].end..self.toks[i].start].contains('\n')
+    }
+
     fn skip_stmt(&mut self, mut i: usize) -> usize {
         while i < self.toks.len() {
+            if self.new_decl(i) {
+                return i;
+            }
             if self.is(i, ";") {
                 return i + 1;
             }
@@ -390,6 +402,13 @@ impl<'a> P<'a> {
                 i += 2;
             } else if self.ident(i) {
                 let t = self.toks[i];
+                const SPEC: [&str; 8] = ["new", "static", "const", "stock", "public", "native", "forward", "enum"];
+                if let Some(&(ps, pe)) = words.last() {
+                    // `new a` + line break + `Foo(x)`: a name ends the declaration at the line end
+                    if !SPEC.contains(&&src[ps..pe]) && src[self.toks[i - 1].end..t.start].contains('\n') {
+                        break;
+                    }
+                }
                 if self.text(i) == "operator" {
                     let mut j = i + 1;
                     while self.toks.get(j).is_some_and(|t| t.kind == Kind::Punct) && !self.is(j, "(") {
@@ -439,15 +458,29 @@ impl<'a> P<'a> {
         }
         let native = specs.contains(&"native");
         let forward = specs.contains(&"forward");
-        let j = close + 1;
+        let mut j = close + 1;
+        // state specifier: `public OnX() <idle>`
+        if self.is(j, "<") {
+            while j < self.toks.len() && !self.is(j, ">") {
+                j += 1;
+            }
+            j += 1;
+        }
         let has_body = self.is(j, "{");
-        if !has_body && !native && !forward {
+        // `stock Foo(a) return a;`: one statement is a body too (a bare `Macro(x)` line is not a function)
+        let stmt_body = !has_body && !native && !forward && !specs.is_empty() && !self.is(j, ";");
+        if !has_body && !native && !forward && !stmt_body {
             return self.skip_stmt(j);
         }
+        let stmt_end = if stmt_body { Some(self.skip_stmt(j)) } else { None };
         let params = self.params(open, close);
         let prefix = collapse(&src[self.toks[start].start..self.toks[open].start]);
         let ptexts: Vec<String> = params.iter().map(|p| p.0.clone()).collect();
-        let full_end = if has_body { self.end_of(self.m[j]) } else { self.end_of(close) };
+        let full_end = match stmt_end {
+            Some(e) => self.end_of(e - 1),
+            None if has_body => self.end_of(self.m[j]),
+            None => self.end_of(close),
+        };
         self.symbols.push(Symbol {
             name: src[name_w.0..name_w.1].to_string(),
             kind: if native {
@@ -465,7 +498,7 @@ impl<'a> P<'a> {
             sig_prefix: prefix,
             children: vec![],
         });
-        if !has_body {
+        if !has_body && stmt_end.is_none() {
             return self.skip_stmt(j);
         }
         for (text, name_i) in params {
@@ -474,7 +507,10 @@ impl<'a> P<'a> {
                 self.locals.push(Local { name: self.text(ni).into(), detail: text, sel: (t.start, t.end), scope_end: full_end, param: true });
             }
         }
-        self.body(j)
+        match stmt_end {
+            Some(e) => e,
+            None => self.body(j),
+        }
     }
 
     /// Parameter texts and the token index of each parameter's name.
@@ -549,6 +585,7 @@ impl<'a> P<'a> {
                     || self.is(i, ")")
                     || self.is(i, "}")
                     || self.toks[i].kind == Kind::Directive
+                    || self.new_decl(i)
                 {
                     break;
                 }
@@ -923,6 +960,19 @@ Float:operator+(Float:a, b) { return a; }
         assert_eq!(p.diags[0].msg, "unclosed '{'");
         let p = Parsed::new("f() { a([)]; }".into());
         assert_eq!(p.diags.iter().map(|d| d.msg.as_str()).collect::<Vec<_>>(), ["unclosed '['", "unmatched ']'"]);
+    }
+
+    #[test]
+    fn optional_semicolons() {
+        let names = |src: &str| Parsed::new(src.into()).all_symbols().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("native A(x)\nnative B(y)\nstock C() {}"), ["A", "B", "C"]);
+        assert_eq!(names("stock Foo(a)\n    return a;\nstock Bar() {}"), ["Foo", "Bar"]);
+        assert_eq!(names("public OnX() <idle> { return 1; }\nstock Y() {}"), ["OnX", "Y"]);
+        assert_eq!(names("new a\nnew b\nMacro(x)\nstock Z() {}"), ["a", "b", "Z"]);
+        let p = Parsed::new("main() {\n    new a = 1\n    new b = 2;\n}".into());
+        assert_eq!(p.locals.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        let src = "stock Foo(a)\n    return a;\n";
+        assert!(Parsed::new(src.into()).local_at("a", src.find("return a").unwrap() + 7).is_some());
     }
 
     #[test]
