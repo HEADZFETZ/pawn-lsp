@@ -600,6 +600,10 @@ impl<'a> P<'a> {
         let mut children = vec![];
         let mut k = j + 1;
         while k < close {
+            // `#if defined X` between members
+            while k < close && self.toks[k].kind == Kind::Directive {
+                k += 1;
+            }
             let seg = k;
             while self.tag(k) {
                 k += 2;
@@ -918,6 +922,13 @@ Float:operator+(Float:a, b) { return a; }
         assert_eq!(p.diags[0].msg, "unclosed '{'");
         let p = Parsed::new("f() { a([)]; }".into());
         assert_eq!(p.diags.iter().map(|d| d.msg.as_str()).collect::<Vec<_>>(), ["unclosed '['", "unmatched ']'"]);
+    }
+
+    #[test]
+    fn directives_in_enum() {
+        let p = Parsed::new("enum E {\n    A,\n#if defined X\n    B,\n#endif\n    C\n};\n".into());
+        let names: Vec<_> = find(&p, "E").children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C"]);
     }
 
     #[test]
