@@ -55,7 +55,7 @@ pub fn spawn(cfg: &CompilerCfg, file: &Path, includes: &[PathBuf], tag: u64) -> 
             .arg(file)
             .args(includes.iter().map(|p| format!("-i{}", p.display())))
             .arg(format!("-o{}", out.display()))
-            .args(&cfg.args)
+            .args(cfg.args.iter().filter(|a| kept(a)))
             .stdin(Stdio::null())
             .stdout(log_file.try_clone()?)
             .stderr(log_file)
@@ -68,6 +68,12 @@ pub fn spawn(cfg: &CompilerCfg, file: &Path, includes: &[PathBuf], tag: u64) -> 
             Err(format!("pawn-lsp: cannot run compiler '{}': {e}", cfg.path))
         }
     }
+}
+
+/// `-o`/`-e` (also `/o`, `/e`) would send the .amx or the error list somewhere the server does not read or clean up,
+/// maybe over the real build output.
+fn kept(arg: &str) -> bool {
+    !matches!(arg.as_bytes(), [b'-' | b'/', b'o' | b'e', ..])
 }
 
 impl Running {
@@ -107,6 +113,12 @@ pub fn parse_line(line: &str, dir: &Path) -> Option<CDiag> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_output_args() {
+        assert!(!kept("-oC:/build/gm.amx") && !kept("-eerrors.txt") && !kept("/ogm") && !kept("/e"));
+        assert!(kept("-;+") && kept("-O1") && kept("-d3") && kept("-(+"));
+    }
 
     #[test]
     fn failed_start_leaves_no_files() {
