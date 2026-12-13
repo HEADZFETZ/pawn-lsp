@@ -124,6 +124,14 @@ fn end_to_end() {
         json!([3, 0, 4, 0, 0, 2, 8, 5, 4, 0, 1, 4, 7, 0, 1, 0, 8, 5, 4, 0, 0, 7, 9, 1, 0])
     );
 
+    // incremental edit, then a delta against the previous tokens: rename `count` -> `counter` in the call
+    let id = sem["resultId"].as_str().unwrap().to_string();
+    c.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": 2},
+        "contentChanges": [{"range": {"start": {"line": 6, "character": 17}, "end": {"line": 6, "character": 17}}, "text": "er"}]}));
+    let delta = c.request(11, "textDocument/semanticTokens/full/delta", json!({"textDocument": {"uri": uri}, "previousResultId": id}));
+    // `counter` is unknown now: the call's token for it disappears, nothing else changes
+    assert_eq!(delta["edits"], json!([{"start": 15, "deleteCount": 10, "data": [0, 17, 9, 1, 0]}]), "{delta}");
+
     // diagnostics: only the missing include
     let diag = c.notifications.iter().find(|n| n["method"] == "textDocument/publishDiagnostics").unwrap();
     let msgs: Vec<&str> = diag["params"]["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap()).collect();

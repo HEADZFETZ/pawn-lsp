@@ -11,7 +11,7 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     Completion, DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
-    SemanticTokensFullRequest, SignatureHelpRequest,
+    SemanticTokensFullDeltaRequest, SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use lsp_types::*;
 use parser::{Parsed, SymKind, Symbol};
@@ -108,6 +108,9 @@ struct Server<'a> {
     /// (dir, include, system) -> file; cleared on open/save so new files are found
     resolved: RefCell<HashMap<(PathBuf, String, bool), Option<PathBuf>>>,
     cdiags: HashMap<String, (PathBuf, Vec<CDiag>)>,
+    /// last semantic tokens sent per document, for delta requests
+    tokens: HashMap<String, (String, Vec<SemanticToken>)>,
+    token_gen: u64,
     /// compiler runs in a thread (big gamemodes take tens of seconds); only the newest run counts
     compile_tx: Sender<(u64, Vec<CDiag>)>,
     compile_gen: u64,
@@ -160,6 +163,18 @@ fn offset_in(text: &str, pos: Position) -> usize {
         n += c.len_utf16() as u32;
     }
     text.len()
+}
+
+/// Single edit turning `old` into `new` (common prefix and suffix kept); offsets count integers.
+fn token_edit(old: &[SemanticToken], new: &[SemanticToken]) -> SemanticTokensEdit {
+    let pre = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let max_suf = old.len().min(new.len()) - pre;
+    let suf = old.iter().rev().zip(new.iter().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
+    SemanticTokensEdit {
+        start: (pre * 5) as u32,
+        delete_count: ((old.len() - pre - suf) * 5) as u32,
+        data: Some(new[pre..new.len() - suf].to_vec()),
+    }
 }
 
 /// One `didChange` content change: a range edit, or the whole text when `range` is None.
@@ -260,6 +275,8 @@ impl<'a> Server<'a> {
             disk: RefCell::new(HashMap::new()),
             resolved: RefCell::new(HashMap::new()),
             cdiags: HashMap::new(),
+            tokens: HashMap::new(),
+            token_gen: 0,
             compile_tx,
             compile_gen: 0,
             running: None,
@@ -558,7 +575,36 @@ impl<'a> Server<'a> {
 
     fn semantic_tokens(&mut self, p: SemanticTokensParams) -> Option<SemanticTokensResult> {
         let doc = self.doc(&p.text_document.uri)?;
-        let graph = self.graph(&doc);
+        let data = self.token_data(&doc);
+        let result_id = self.remember_tokens(&doc, &data);
+        Some(SemanticTokensResult::Tokens(SemanticTokens { result_id: Some(result_id), data }))
+    }
+
+    /// Only what changed since `previous_result_id`: a keystroke touches a few tokens out of 300k.
+    fn semantic_tokens_delta(&mut self, p: SemanticTokensDeltaParams) -> Option<SemanticTokensFullDeltaResult> {
+        let doc = self.doc(&p.text_document.uri)?;
+        let new = self.token_data(&doc);
+        let k = key(&doc.path);
+        let edits = match self.tokens.get(&k) {
+            Some((id, old)) if *id == p.previous_result_id => vec![token_edit(old, &new)],
+            _ => {
+                let result_id = self.remember_tokens(&doc, &new);
+                return Some(SemanticTokensFullDeltaResult::Tokens(SemanticTokens { result_id: Some(result_id), data: new }));
+            }
+        };
+        let result_id = self.remember_tokens(&doc, &new);
+        Some(SemanticTokensFullDeltaResult::TokensDelta(SemanticTokensDelta { result_id: Some(result_id), edits }))
+    }
+
+    fn remember_tokens(&mut self, doc: &Doc, data: &[SemanticToken]) -> String {
+        self.token_gen += 1;
+        let id = self.token_gen.to_string();
+        self.tokens.insert(key(&doc.path), (id.clone(), data.to_vec()));
+        id
+    }
+
+    fn token_data(&self, doc: &Rc<Doc>) -> Vec<SemanticToken> {
+        let graph = self.graph(doc);
         let mut globals: HashMap<&str, SymKind> = HashMap::new();
         for d in &graph {
             for s in d.p.all_symbols() {
@@ -618,8 +664,8 @@ impl<'a> Server<'a> {
                 (line, col) = (l, c);
                 tok
             })
-            .collect();
-        Some(SemanticTokensResult::Tokens(SemanticTokens { result_id: None, data }))
+            .collect::<Vec<_>>();
+        data
     }
 
     // ---- diagnostics ----
@@ -731,6 +777,9 @@ impl<'a> Server<'a> {
             SignatureHelpRequest::METHOD => self.reply::<SignatureHelpRequest>(req, Self::signature_help),
             DocumentSymbolRequest::METHOD => self.reply::<DocumentSymbolRequest>(req, Self::document_symbols),
             SemanticTokensFullRequest::METHOD => self.reply::<SemanticTokensFullRequest>(req, Self::semantic_tokens),
+            SemanticTokensFullDeltaRequest::METHOD => {
+                self.reply::<SemanticTokensFullDeltaRequest>(req, Self::semantic_tokens_delta)
+            }
             _ => Response::new_err(req.id, ErrorCode::MethodNotFound as i32, format!("unhandled: {}", req.method)),
         }
     }
@@ -768,7 +817,9 @@ impl<'a> Server<'a> {
             }
             DidCloseTextDocument::METHOD => {
                 if let Ok(p) = serde_json::from_value::<DidCloseTextDocumentParams>(n.params) {
-                    self.open.remove(&key(&path_of(&p.text_document.uri)));
+                    let k = key(&path_of(&p.text_document.uri));
+                    self.open.remove(&k);
+                    self.tokens.remove(&k);
                     self.notify::<PublishDiagnostics>(PublishDiagnosticsParams {
                         uri: p.text_document.uri,
                         diagnostics: vec![],
@@ -799,7 +850,7 @@ fn run(conn: Connection) -> Result<()> {
                 token_types: TOKEN_TYPES.to_vec(),
                 token_modifiers: vec![SemanticTokenModifier::DEFAULT_LIBRARY],
             },
-            full: Some(SemanticTokensFullOptions::Bool(true)),
+            full: Some(SemanticTokensFullOptions::Delta { delta: Some(true) }),
             ..Default::default()
         })),
         signature_help_provider: Some(SignatureHelpOptions {
@@ -854,6 +905,18 @@ mod tests {
 
     fn r(l1: u32, c1: u32, l2: u32, c2: u32) -> Option<Range> {
         Some(Range::new(Position::new(l1, c1), Position::new(l2, c2)))
+    }
+
+    #[test]
+    fn token_diff() {
+        let t = |n: u32| SemanticToken { delta_line: n, ..Default::default() };
+        let (a, b, c, x) = (t(1), t(2), t(3), t(9));
+        let e = token_edit(&[a, b, c], &[a, x, c]);
+        assert_eq!((e.start, e.delete_count, e.data), (5, 5, Some(vec![x])));
+        let e = token_edit(&[a, b], &[a, b, c]);
+        assert_eq!((e.start, e.delete_count, e.data), (10, 0, Some(vec![c])));
+        let e = token_edit(&[a, a], &[a]); // prefix and suffix must not overlap
+        assert_eq!((e.start, e.delete_count, e.data), (5, 5, Some(vec![])));
     }
 
     #[test]
