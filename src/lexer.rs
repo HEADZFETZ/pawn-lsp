@@ -82,7 +82,28 @@ pub fn lex(src: &str) -> Lexed {
                         in_str = !in_str;
                         i += 1
                     }
-                    b'/' if !in_str && matches!(b.get(i + 1), Some(b'/') | Some(b'*')) => break,
+                    // a comment inside a directive does not end it
+                    b'/' if !in_str && b.get(i + 1) == Some(&b'*') => {
+                        let s = i;
+                        match src[i + 2..].find("*/") {
+                            Some(p) => i += 2 + p + 2,
+                            None => {
+                                i = n;
+                                out.errors.push((s, s + 2, "unterminated comment".into()));
+                            }
+                        }
+                        out.comments.push((s, i));
+                    }
+                    b'/' if !in_str && b.get(i + 1) == Some(&b'/') => {
+                        let e = src[i..].find('\n').map_or(n, |p| i + p);
+                        let body = src[i..e].trim_end_matches('\r');
+                        if !body.ends_with('\\') {
+                            break;
+                        }
+                        // `// x \` continues the directive on the next line
+                        out.comments.push((i, i + body.len()));
+                        i = e + 1;
+                    }
                     _ => i += 1,
                 }
             }
@@ -187,6 +208,15 @@ mod tests {
         let l = lex(src);
         assert_eq!(&src[l.tokens[0].start..l.tokens[0].end], "#define A(%0) \\\n  (%0 + 1)");
         assert_eq!(l.errors.len(), 2);
+    }
+
+    #[test]
+    fn comments_inside_define() {
+        let src = "#define FOO(%0) \\\n    bar(%0); /* x */ \\\n    baz(%0) // y \\\n    + 1 // z\nstock Real() {}";
+        let l = lex(src);
+        assert_eq!(&src[l.tokens[0].start..l.tokens[0].end], &src[..src.find(" // z").unwrap()]);
+        assert_eq!(l.comments.len(), 3);
+        assert_eq!(kinds(src)[1], (Kind::Ident, "stock"));
     }
 
     #[test]
