@@ -124,6 +124,10 @@ fn end_to_end() {
         json!([3, 0, 4, 0, 0, 2, 8, 5, 4, 0, 1, 4, 7, 0, 1, 0, 8, 5, 4, 0, 0, 7, 9, 1, 0])
     );
 
+    let hl = c.request(13, "textDocument/documentHighlight", pos(6, 13));
+    let lines: Vec<u64> = hl.as_array().unwrap().iter().map(|h| h["range"]["start"]["line"].as_u64().unwrap()).collect();
+    assert_eq!(lines, [5, 6], "{hl}");
+
     let ws = c.request(12, "workspace/symbol", json!({"query": "sndmsg"}));
     assert_eq!(ws[0]["name"], json!("SendMsg"), "{ws}");
     assert!(ws[0]["location"]["uri"].as_str().unwrap().ends_with("include/a_test.inc"));

@@ -10,7 +10,7 @@ use lsp_types::notification::{
     PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
-    Completion, DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
+    Completion, DocumentHighlightRequest, DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
     SemanticTokensFullDeltaRequest, SemanticTokensFullRequest, SignatureHelpRequest, WorkspaceSymbolRequest,
 };
 use lsp_types::*;
@@ -165,6 +165,22 @@ fn offset_in(text: &str, pos: Position) -> usize {
         n += c.len_utf16() as u32;
     }
     text.len()
+}
+
+/// Occurrences of `name` in one file: of the local declared at `local`, or of the global (not shadowed).
+fn refs_in(p: &Parsed, name: &str, local: Option<(usize, usize)>) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = p
+        .tokens
+        .iter()
+        .filter(|t| t.kind == lexer::Kind::Ident && &p.src[t.start..t.end] == name)
+        .filter(|t| p.local_at(name, t.start).map(|l| l.sel) == local)
+        .map(|t| (t.start, t.end))
+        .collect();
+    if local.is_none() {
+        // macro names live inside directive tokens
+        out.extend(p.all_symbols().filter(|s| s.kind == SymKind::Macro && s.name == name).map(|s| s.sel));
+    }
+    out
 }
 
 /// Single edit turning `old` into `new` (common prefix and suffix kept); offsets count integers.
@@ -482,28 +498,20 @@ impl<'a> Server<'a> {
 
     fn references(&mut self, p: ReferenceParams) -> Option<Vec<Location>> {
         let (doc, off, name) = self.word_at(&p.text_document_position)?;
-        let is_name = |d: &Doc, t: &lexer::Token| t.kind == lexer::Kind::Ident && d.p.src[t.start..t.end] == name;
-        if let Some(l) = doc.p.local_at(&name, off) {
-            let refs = doc
-                .p
-                .tokens
-                .iter()
-                .filter(|t| is_name(&doc, t) && doc.p.local_at(&name, t.start).is_some_and(|x| x.sel == l.sel))
-                .map(|t| Location::new(doc.uri.clone(), range(&doc.p, (t.start, t.end))))
-                .collect();
-            return Some(refs);
-        }
+        let local = doc.p.local_at(&name, off).map(|l| l.sel);
+        let docs = if local.is_some() { vec![doc.clone()] } else { self.graph(&doc) };
         let mut out = vec![];
-        for d in self.graph(&doc) {
-            for t in d.p.tokens.iter().filter(|t| is_name(&d, t) && d.p.local_at(&name, t.start).is_none()) {
-                out.push(Location::new(d.uri.clone(), range(&d.p, (t.start, t.end))));
-            }
-            // macro names live inside directive tokens
-            for s in d.p.all_symbols().filter(|s| s.kind == SymKind::Macro && s.name == name) {
-                out.push(Location::new(d.uri.clone(), range(&d.p, s.sel)));
-            }
+        for d in docs {
+            out.extend(refs_in(&d.p, &name, local).into_iter().map(|r| Location::new(d.uri.clone(), range(&d.p, r))));
         }
         Some(out)
+    }
+
+    fn document_highlight(&mut self, p: DocumentHighlightParams) -> Option<Vec<DocumentHighlight>> {
+        let (doc, off, name) = self.word_at(&p.text_document_position_params)?;
+        let local = doc.p.local_at(&name, off).map(|l| l.sel);
+        let refs = refs_in(&doc.p, &name, local);
+        Some(refs.into_iter().map(|r| DocumentHighlight { range: range(&doc.p, r), kind: None }).collect())
     }
 
     fn workspace_symbols(&mut self, p: WorkspaceSymbolParams) -> Option<WorkspaceSymbolResponse> {
@@ -805,6 +813,7 @@ impl<'a> Server<'a> {
             HoverRequest::METHOD => self.reply::<HoverRequest>(req, Self::hover),
             GotoDefinition::METHOD => self.reply::<GotoDefinition>(req, Self::definition),
             References::METHOD => self.reply::<References>(req, Self::references),
+            DocumentHighlightRequest::METHOD => self.reply::<DocumentHighlightRequest>(req, Self::document_highlight),
             SignatureHelpRequest::METHOD => self.reply::<SignatureHelpRequest>(req, Self::signature_help),
             DocumentSymbolRequest::METHOD => self.reply::<DocumentSymbolRequest>(req, Self::document_symbols),
             WorkspaceSymbolRequest::METHOD => self.reply::<WorkspaceSymbolRequest>(req, Self::workspace_symbols),
@@ -876,6 +885,7 @@ fn run(conn: Connection) -> Result<()> {
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
+        document_highlight_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
         workspace_symbol_provider: Some(OneOf::Left(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
