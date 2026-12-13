@@ -3,6 +3,35 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Scratch folder of one test: unique, created fresh, removed even when the test panics.
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(name: &str) -> Workspace {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("pawn-lsp-{name}-{}-{nanos}-{n}", std::process::id()));
+        std::fs::create_dir(&p).unwrap(); // fails on a leftover instead of reusing it
+        Workspace(p)
+    }
+}
+
+impl std::ops::Deref for Workspace {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 struct Client {
     child: Child,
@@ -55,7 +84,7 @@ impl Client {
 
 #[test]
 fn end_to_end() {
-    let dir = std::env::temp_dir().join(format!("pawn-lsp-test-{}", std::process::id()));
+    let dir = Workspace::new("test");
     std::fs::create_dir_all(dir.join("include")).unwrap();
     std::fs::write(
         dir.join("include/a_test.inc"),
@@ -179,7 +208,6 @@ fn end_to_end() {
     c.request(9, "shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn spawn_client() -> Client {
@@ -196,7 +224,7 @@ fn spawn_client() -> Client {
 /// A module opened on its own sees the gamemode that includes it (found via open.mp config.json).
 #[test]
 fn module_sees_main_file() {
-    let dir = std::env::temp_dir().join(format!("pawn-lsp-main-{}", std::process::id()));
+    let dir = Workspace::new("main");
     std::fs::create_dir_all(dir.join("gamemodes")).unwrap();
     std::fs::create_dir_all(dir.join("include")).unwrap();
     std::fs::write(dir.join("config.json"), r#"{"pawn": {"main_scripts": ["gm 1"]}}"#).unwrap();
@@ -223,12 +251,11 @@ new gMoney[100];
     c.request(4, "shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn rename_is_guarded() {
-    let dir = std::env::temp_dir().join(format!("pawn-lsp-rename-{}", std::process::id()));
+    let dir = Workspace::new("rename");
     std::fs::create_dir_all(dir.join("include")).unwrap();
     std::fs::write(dir.join("include/lib.inc"), "native LibCall();\n").unwrap();
     let main = dir.join("gm.pwn");
@@ -288,13 +315,12 @@ fn rename_is_guarded() {
     c.request(11, "shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Rename stays inside the program of the file and leaves vendored includes alone.
 #[test]
 fn rename_stays_in_program() {
-    let dir = std::env::temp_dir().join(format!("pawn-lsp-programs-{}", std::process::id()));
+    let dir = Workspace::new("programs");
     for d in ["gamemodes", "filterscripts", "pawno/include"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }
@@ -327,7 +353,6 @@ fn rename_stays_in_program() {
     c.request(4, "shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn url_of(p: &std::path::Path) -> String {
