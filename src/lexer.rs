@@ -32,7 +32,8 @@ pub fn lex(src: &str) -> Lexed {
     let b = src.as_bytes();
     let n = b.len();
     let mut out = Lexed { tokens: vec![], comments: vec![], errors: vec![] };
-    let mut i = 0;
+    // a UTF-8 BOM must not hide a directive on the first line
+    let mut i = if src.starts_with('\u{feff}') { 3 } else { 0 };
     let mut line_start = true;
     while i < n {
         let c = b[i];
@@ -182,5 +183,10 @@ mod tests {
         let l = lex(src);
         assert_eq!(&src[l.tokens[0].start..l.tokens[0].end], "#define A(%0) \\\n  (%0 + 1)");
         assert_eq!(l.errors.len(), 2);
+    }
+
+    #[test]
+    fn bom() {
+        assert_eq!(kinds("\u{feff}#include <a_samp>\n"), vec![(Kind::Directive, "#include <a_samp>")]);
     }
 }
