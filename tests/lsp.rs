@@ -143,6 +143,9 @@ fn end_to_end() {
     let folds = c.request(15, "textDocument/foldingRange", json!({"textDocument": {"uri": uri}}));
     assert_eq!(folds, json!([{"startLine": 4, "endLine": 6, "kind": "region"}]));
 
+    // an exact match comes first
+    let ws = c.request(16, "workspace/symbol", json!({"query": "main"}));
+    assert_eq!(ws[0]["name"], json!("main"), "{ws}");
     let ws = c.request(12, "workspace/symbol", json!({"query": "sndmsg"}));
     assert_eq!(ws[0]["name"], json!("SendMsg"), "{ws}");
     assert!(ws[0]["location"]["uri"].as_str().unwrap().ends_with("include/a_test.inc"));

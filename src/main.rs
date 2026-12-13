@@ -554,25 +554,33 @@ impl<'a> Server<'a> {
     fn workspace_symbols(&mut self, p: WorkspaceSymbolParams) -> Option<WorkspaceSymbolResponse> {
         // graph() always adds open documents and main files, so any of them is a good start
         let start = self.open.values().next().cloned().or_else(|| self.mains.iter().find_map(|m| self.load(m)))?;
+        let q = p.query.to_ascii_lowercase();
+        // exact, then prefix, then substring, then fuzzy
+        let rank = |name: &str| {
+            let n = name.to_ascii_lowercase();
+            if n == q { 0 } else if n.starts_with(&q) { 1 } else if n.contains(&q) { 2 } else { 3 }
+        };
         let mut out = vec![];
         for d in self.graph(&start) {
             for s in d.p.all_symbols().filter(|s| s.kind != SymKind::Forward && fuzzy_match(&s.name, &p.query)) {
                 #[allow(deprecated)]
-                out.push(SymbolInformation {
-                    name: s.name.clone(),
-                    kind: symbol_kind(s.kind),
-                    tags: None,
-                    deprecated: None,
-                    location: Location::new(d.uri.clone(), range(&d.p, s.sel)),
-                    container_name: d.path.file_name().map(|f| f.to_string_lossy().into_owned()),
-                });
-                // shortcut: clients re-query while typing, so a cap keeps a vague query cheap; raise if results go missing
-                if out.len() >= 1000 {
-                    return Some(WorkspaceSymbolResponse::Flat(out));
-                }
+                out.push((
+                    rank(&s.name),
+                    SymbolInformation {
+                        name: s.name.clone(),
+                        kind: symbol_kind(s.kind),
+                        tags: None,
+                        deprecated: None,
+                        location: Location::new(d.uri.clone(), range(&d.p, s.sel)),
+                        container_name: d.path.file_name().map(|f| f.to_string_lossy().into_owned()),
+                    },
+                ));
             }
         }
-        Some(WorkspaceSymbolResponse::Flat(out))
+        out.sort_by_key(|(r, _)| *r);
+        // shortcut: clients re-query while typing, so a cap keeps a vague query cheap; raise if results go missing
+        out.truncate(1000);
+        Some(WorkspaceSymbolResponse::Flat(out.into_iter().map(|(_, s)| s).collect()))
     }
 
     /// Parameter names before call arguments: `SendClientMessage(playerid: 0, color: -1, ...)`.
