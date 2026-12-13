@@ -12,10 +12,15 @@ Works with any LSP client: Neovim, Vim, Helix, VS Code, ...
 | Completion | functions, natives, macros, enums, globals, locals/params in scope, keywords, `#` directives |
 | Hover | signature + doc comment (`///`, `/** */`, pawndoc XML rendered as markdown) |
 | Go to definition | across `#include`s, locals and parameters |
-| References | in the file, its includes and other open files |
+| References | in the file, its includes, the main file and other open files |
+| Highlight | other occurrences of the symbol under the cursor |
+| Rename | across the project; refuses natives and `public` functions (called by name), invalid names and clashes; also renames matches in `#define`/`#if` lines and warns about them |
+| Workspace symbols | find any function, macro, enum or global by (fuzzy) name |
 | Signature help | active parameter while typing a call |
 | Document symbols | outline incl. enum members |
-| Semantic highlighting | natives vs. own functions, macros, enum members, tags, globals vs. locals vs. parameters (knows everything from your includes) |
+| Inlay hints | parameter names before call arguments (`SendClientMessage(playerid, color: -1, msg: "hi")`) |
+| Folding | `{ }` blocks and `/* */` comments |
+| Semantic highlighting | natives vs. own functions, macros, enum members, tags, globals vs. locals vs. parameters (knows everything from your includes); files with more than 50k tokens only get natives, macros and enum members, because Neovim 0.11 rebuilds the whole token list on every update |
 | Diagnostics | unterminated strings/comments, unbalanced brackets, missing include files, and **real compiler errors via `pawncc` on save** (optional) |
 
 Includes are resolved like the compiler: `"file"` relative to the current file first, `<file>` via the include paths;
@@ -79,6 +84,12 @@ vim.lsp.config('pawn_lsp', {
   },
 })
 vim.lsp.enable('pawn_lsp')
+
+-- optional
+vim.lsp.inlay_hint.enable(true)
+vim.api.nvim_create_autocmd('FileType', { pattern = 'pawn', callback = function()
+  vim.wo.foldmethod, vim.wo.foldexpr = 'expr', 'v:lua.vim.lsp.foldexpr()'
+end })
 ```
 
 Older Neovim: same table via `vim.lsp.start({ name = 'pawn_lsp', cmd = { 'pawn-lsp' }, root_dir = vim.fs.root(0, { '.git' }), init_options = {...} })`
