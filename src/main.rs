@@ -533,7 +533,17 @@ impl<'a> Server<'a> {
         let docs = if local.is_some() { vec![doc.clone()] } else { self.graph(&doc) };
         let mut out = vec![];
         for d in docs {
-            out.extend(refs_in(&d.p, &name, local).into_iter().map(|r| Location::new(d.uri.clone(), range(&d.p, r))));
+            let decls: Vec<(usize, usize)> = match local {
+                _ if p.context.include_declaration => vec![],
+                Some(l) => vec![l],
+                None => d.p.all_symbols().filter(|s| s.name == name).map(|s| s.sel).collect(),
+            };
+            out.extend(
+                refs_in(&d.p, &name, local)
+                    .into_iter()
+                    .filter(|r| !decls.contains(r))
+                    .map(|r| Location::new(d.uri.clone(), range(&d.p, r))),
+            );
         }
         Some(out)
     }

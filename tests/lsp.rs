@@ -116,6 +116,11 @@ fn end_to_end() {
     // references of local
     let refs = c.request(7, "textDocument/references", json!({"textDocument": {"uri": uri}, "position": {"line": 5, "character": 9}, "context": {"includeDeclaration": true}}));
     assert_eq!(refs.as_array().unwrap().len(), 2);
+    let refs = c.request(17, "textDocument/references", json!({"textDocument": {"uri": uri}, "position": {"line": 5, "character": 9}, "context": {"includeDeclaration": false}}));
+    assert_eq!(refs[0]["range"]["start"]["line"], json!(6), "{refs}");
+    assert_eq!(refs.as_array().unwrap().len(), 1);
+    let refs = c.request(18, "textDocument/references", json!({"textDocument": {"uri": uri}, "position": {"line": 6, "character": 6}, "context": {"includeDeclaration": false}}));
+    assert_eq!(refs.as_array().unwrap().len(), 1, "{refs}"); // SendMsg: only the call, not the native
 
     let syms = c.request(8, "textDocument/documentSymbol", json!({"textDocument": {"uri": uri}}));
     assert_eq!(syms[0]["name"], json!("main"));
