@@ -355,11 +355,6 @@ fn rename_stays_in_program() {
     assert!(c.child.wait().unwrap().success());
 }
 
-fn url_of(p: &std::path::Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
-    if s.starts_with('/') {
-        format!("file://{s}")
-    } else {
-        format!("file:///{s}")
-    }
+fn url_of(p: &Path) -> String {
+    lsp_types::Url::from_file_path(p).unwrap().to_string()
 }
