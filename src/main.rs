@@ -61,6 +61,34 @@ const DIRECTIVES: &[&str] = &[
 struct Config {
     include_paths: Vec<String>,
     compiler: Option<CompilerCfg>,
+    /// gamemode that includes everything; detected when unset
+    main_file: Option<String>,
+}
+
+/// Main scripts of the project, so a module sees what the gamemode around it declares.
+fn find_mains(root: &Path, cfg: &Config) -> Vec<PathBuf> {
+    let json = |f: &str| std::fs::read(root.join(f)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    // open.mp / SA-MP name scripts without folder and extension: "nova_network 1"
+    let gamemode = |name: &str| root.join("gamemodes").join(name.split_whitespace().next().unwrap_or("")).with_extension("pwn");
+    let mut mains: Vec<PathBuf> = cfg
+        .main_file
+        .iter()
+        .chain(cfg.compiler.as_ref().and_then(|c| c.main.as_ref()))
+        .map(|m| root.join(m))
+        .collect();
+    if mains.is_empty() {
+        if let Some(list) = json("config.json").and_then(|c| c["pawn"]["main_scripts"].as_array().cloned()) {
+            mains.extend(list.iter().filter_map(|v| v.as_str()).map(gamemode));
+        }
+    }
+    if mains.is_empty() {
+        let cfg_text = std::fs::read(root.join("server.cfg")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        mains.extend(cfg_text.lines().filter_map(|l| l.trim().strip_prefix("gamemode0")).map(gamemode));
+    }
+    if mains.is_empty() {
+        mains.extend(json("pawn.json").and_then(|p| p["entry"].as_str().map(|e| root.join(e))));
+    }
+    mains.into_iter().filter(|p| p.is_file()).map(|p| normalize(&p)).collect()
 }
 
 struct Doc {
@@ -74,6 +102,7 @@ struct Server<'a> {
     root: Option<PathBuf>,
     include_paths: Vec<PathBuf>,
     compiler: Option<CompilerCfg>,
+    mains: Vec<PathBuf>,
     open: HashMap<String, Rc<Doc>>,
     disk: RefCell<HashMap<String, (SystemTime, Rc<Doc>)>>,
     /// (dir, include, system) -> file; cleared on open/save so new files are found
@@ -182,6 +211,7 @@ impl<'a> Server<'a> {
             }
         }
         include_paths.retain(|p| p.is_dir());
+        let mains = root.as_ref().map(|r| find_mains(r, &cfg)).unwrap_or_default();
         let compiler = cfg.compiler.map(|mut c| {
             // "pawno/pawncc.exe" is relative to the project; a bare "pawncc" is looked up in PATH
             if let Some(r) = root.as_ref().filter(|_| c.path.contains(['/', '\\']) && Path::new(&c.path).is_relative()) {
@@ -194,6 +224,7 @@ impl<'a> Server<'a> {
             root,
             include_paths: include_paths.iter().map(|p| normalize(p)).collect(),
             compiler,
+            mains,
             open: HashMap::new(),
             disk: RefCell::new(HashMap::new()),
             resolved: RefCell::new(HashMap::new()),
@@ -271,6 +302,7 @@ impl<'a> Server<'a> {
         let mut seen = HashSet::new();
         let mut out = vec![];
         let mut stack: Vec<Rc<Doc>> = self.open.values().cloned().collect();
+        stack.extend(self.mains.iter().filter_map(|m| self.load(m)));
         stack.push(start.clone());
         while let Some(d) = stack.pop() {
             if !seen.insert(key(&d.path)) {
@@ -601,7 +633,10 @@ impl<'a> Server<'a> {
         let Some(cfg) = &self.compiler else { return };
         let target = match &cfg.main {
             Some(m) => self.root.as_ref().map_or(PathBuf::from(m), |r| r.join(m)),
-            None if saved.extension().is_some_and(|e| e.eq_ignore_ascii_case("inc")) => return,
+            None if saved.extension().is_some_and(|e| e.eq_ignore_ascii_case("inc")) => match self.mains.first() {
+                Some(m) => m.clone(),
+                None => return,
+            },
             None => saved.to_path_buf(),
         };
         self.compile_gen += 1;
