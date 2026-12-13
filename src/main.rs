@@ -1057,8 +1057,9 @@ impl<'a> Server<'a> {
     fn compile(&mut self, saved: &Path) {
         let Some(target) = self.compile_target(saved) else { return };
         let Some(cfg) = &self.compiler else { return };
-        self.compile_gen += 1;
-        let job = match compiler::spawn(cfg, &target, &self.include_paths, self.compile_gen) {
+        // the running compile counts until a newer one has really started
+        let gen = self.compile_gen + 1;
+        let job = match compiler::spawn(cfg, &target, &self.include_paths, gen) {
             Ok(j) => j,
             Err(e) => {
                 self.notify::<ShowMessage>(ShowMessageParams { typ: MessageType::ERROR, message: e });
@@ -1066,7 +1067,8 @@ impl<'a> Server<'a> {
             }
         };
         self.stop_compile();
-        let (child, tx, gen) = (job.child.clone(), self.compile_tx.clone(), self.compile_gen);
+        self.compile_gen = gen;
+        let (child, tx) = (job.child.clone(), self.compile_tx.clone());
         let handle = std::thread::spawn(move || {
             let _ = tx.send((gen, job.wait()));
         });
