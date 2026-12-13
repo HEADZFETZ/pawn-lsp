@@ -14,7 +14,7 @@ Works with any LSP client: Neovim, Vim, Helix, VS Code, ...
 | Go to definition | across `#include`s, locals and parameters |
 | References | in the file, its includes, the main file and other open files |
 | Highlight | other occurrences of the symbol under the cursor |
-| Rename | across the project; refuses natives and `public` functions (called by name), invalid names and clashes; also renames matches in `#define`/`#if` lines and warns about them |
+| Rename | across the program the file belongs to (not into other gamemodes or filterscripts); refuses natives, `public`/`@` functions and `main` (called by name), symbols of library includes (`pawno/`, `qawno/`, `dependencies/`, include paths outside the project), invalid names, clashes and names a local would capture; also renames matches in `#define`/`#if` lines (not in strings) and warns about them |
 | Workspace symbols | find any function, macro, enum or global by (fuzzy) name |
 | Signature help | active parameter while typing a call |
 | Document symbols | outline incl. enum members |
@@ -52,9 +52,10 @@ cargo install --path .     # installs `pawn-lsp` into ~/.cargo/bin
   its own still knows the rest of the project. Detected when unset: `compiler.main`, open.mp `config.json`
   (`pawn.main_scripts`), `server.cfg` (`gamemode0`), sampctl `pawn.json` (`entry`).
 - `compiler` (optional): runs on save in the background (the editor stays responsive; a newer save cancels the
-  running compile). Without `main`, the saved `.pwn` is compiled; saving an `.inc` compiles the main file. A `path` with a slash (`pawno/pawncc.exe`) is relative to the workspace root, a bare name is
-  looked up in `PATH`. `-i` include paths and `-o<tmp>` are added automatically; the `.amx` goes to the temp dir
-  and is deleted, your build output is never touched.
+  running compile). Without `main`, saving a file that the main file includes (a module or an `.inc`) compiles the
+  main file; any other `.pwn` is compiled on its own. A `path` with a slash (`pawno/pawncc.exe`) is relative to the workspace root, a bare name is
+  looked up in `PATH`. `-i` include paths and `-o<tmp>` are added automatically; the `.amx` goes to a private temp
+  folder and is deleted, your build output is never touched. `-o` and `-e` in `args` are ignored for that reason.
 
 ## Syntax highlighting (Vim and Neovim)
 
