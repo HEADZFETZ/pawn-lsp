@@ -143,6 +143,37 @@ fn path_of(uri: &Url) -> PathBuf {
     uri.to_file_path().map(|p| normalize(&p)).unwrap_or_else(|_| PathBuf::from(uri.as_str()))
 }
 
+/// Byte offset of an LSP position (utf-16 column) in `text`; clamps to line and text end.
+fn offset_in(text: &str, pos: Position) -> usize {
+    let mut start = 0;
+    for _ in 0..pos.line {
+        match text[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return text.len(),
+        }
+    }
+    let mut n = 0;
+    for (i, c) in text[start..].char_indices() {
+        if n >= pos.character || c == '\n' {
+            return start + i;
+        }
+        n += c.len_utf16() as u32;
+    }
+    text.len()
+}
+
+/// One `didChange` content change: a range edit, or the whole text when `range` is None.
+fn apply_change(text: &mut String, range: Option<Range>, new: &str) {
+    match range {
+        Some(r) => {
+            let s = offset_in(text, r.start);
+            let e = offset_in(text, r.end).max(s);
+            text.replace_range(s..e, new);
+        }
+        None => *text = new.to_string(),
+    }
+}
+
 fn range(p: &Parsed, (s, e): (usize, usize)) -> Range {
     let (a, b) = (p.pos(s), p.pos(e));
     Range::new(Position::new(a.0, a.1), Position::new(b.0, b.1))
@@ -720,10 +751,13 @@ impl<'a> Server<'a> {
                 }
             }
             DidChangeTextDocument::METHOD => {
-                if let Ok(mut p) = serde_json::from_value::<DidChangeTextDocumentParams>(n.params) {
-                    if let Some(c) = p.content_changes.pop() {
-                        self.set_text(p.text_document.uri, c.text);
+                if let Ok(p) = serde_json::from_value::<DidChangeTextDocumentParams>(n.params) {
+                    let uri = p.text_document.uri;
+                    let mut text = self.open.get(&key(&path_of(&uri))).map(|d| d.p.src.clone()).unwrap_or_default();
+                    for c in p.content_changes {
+                        apply_change(&mut text, c.range, &c.text);
                     }
+                    self.set_text(uri, text);
                 }
             }
             DidSaveTextDocument::METHOD => {
@@ -751,7 +785,7 @@ fn run(conn: Connection) -> Result<()> {
     let caps = ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Options(TextDocumentSyncOptions {
             open_close: Some(true),
-            change: Some(TextDocumentSyncKind::FULL),
+            change: Some(TextDocumentSyncKind::INCREMENTAL),
             save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions { include_text: Some(false) })),
             ..Default::default()
         })),
@@ -812,4 +846,36 @@ fn main() -> Result<()> {
     run(conn)?;
     io.join()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(l1: u32, c1: u32, l2: u32, c2: u32) -> Option<Range> {
+        Some(Range::new(Position::new(l1, c1), Position::new(l2, c2)))
+    }
+
+    #[test]
+    fn incremental_changes() {
+        let mut t = String::from("ab
+äö x
+last");
+        apply_change(&mut t, r(1, 3, 1, 4), "yy"); // utf-16 columns after non-ASCII
+        assert_eq!(t, "ab
+äö yy
+last");
+        apply_change(&mut t, r(0, 2, 1, 0), ""); // join lines
+        assert_eq!(t, "abäö yy
+last");
+        apply_change(&mut t, r(1, 4, 1, 4), "
+new"); // append at end of last line
+        assert_eq!(t, "abäö yy
+last
+new");
+        apply_change(&mut t, r(0, 99, 9, 0), "!"); // clamped
+        assert_eq!(t, "abäö yy!");
+        apply_change(&mut t, None, "full");
+        assert_eq!(t, "full");
+    }
 }
