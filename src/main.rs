@@ -1034,16 +1034,29 @@ impl<'a> Server<'a> {
         self.notify::<PublishDiagnostics>(PublishDiagnosticsParams { uri: doc.uri.clone(), diagnostics: diags, version: None });
     }
 
+    /// File to compile when `saved` is saved: `compiler.main`, else the main file that includes `saved`
+    /// (a module alone reports every gamemode global as undefined), else `saved` itself.
+    fn compile_target(&self, saved: &Path) -> Option<PathBuf> {
+        if let Some(m) = self.compiler.as_ref()?.main.as_ref() {
+            return Some(self.root.as_ref().map_or(PathBuf::from(m), |r| r.join(m)));
+        }
+        let k = key(saved);
+        if self.mains.iter().any(|m| key(m) == k) {
+            return Some(saved.to_path_buf());
+        }
+        let reaches = |m: &PathBuf| self.load(m).is_some_and(|d| self.walk(vec![d]).iter().any(|x| key(&x.path) == k));
+        if let Some(m) = self.mains.iter().find(|m| reaches(m)) {
+            return Some(m.clone());
+        }
+        if saved.extension().is_some_and(|e| e.eq_ignore_ascii_case("inc")) {
+            return self.mains.first().cloned();
+        }
+        Some(saved.to_path_buf())
+    }
+
     fn compile(&mut self, saved: &Path) {
+        let Some(target) = self.compile_target(saved) else { return };
         let Some(cfg) = &self.compiler else { return };
-        let target = match &cfg.main {
-            Some(m) => self.root.as_ref().map_or(PathBuf::from(m), |r| r.join(m)),
-            None if saved.extension().is_some_and(|e| e.eq_ignore_ascii_case("inc")) => match self.mains.first() {
-                Some(m) => m.clone(),
-                None => return,
-            },
-            None => saved.to_path_buf(),
-        };
         self.compile_gen += 1;
         let job = match compiler::spawn(cfg, &target, &self.include_paths, self.compile_gen) {
             Ok(j) => j,
@@ -1269,6 +1282,38 @@ mod tests {
         assert_eq!(param_name("len = sizeof (output)"), Some("len"));
         assert_eq!(param_name("..."), None);
         assert_eq!(param_name("OPEN_MP_TAGS:..."), None);
+    }
+
+    #[test]
+    fn compile_targets() {
+        let dir = std::env::temp_dir().join(format!("pawn-lsp-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (f, text) in [
+            ("gamemodes/gm.pwn", "#include \"modules/player.pwn\"\n"),
+            ("gamemodes/modules/player.pwn", ""),
+            ("gamemodes/lone.inc", ""),
+            ("filterscripts/fs.pwn", ""),
+        ] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), text).unwrap();
+        }
+        let (conn, _client) = Connection::memory();
+        let (tx, _rx) = unbounded();
+        #[allow(deprecated)]
+        let init = InitializeParams {
+            root_uri: Url::from_file_path(&dir).ok(),
+            initialization_options: Some(serde_json::json!({"mainFile": "gamemodes/gm.pwn", "compiler": {"path": "pawncc"}})),
+            ..Default::default()
+        };
+        let s = Server::new(&conn, init, tx);
+        let target = |f: &str| s.compile_target(&normalize(&dir.join(f))).map(|p| key(&p));
+        let gm = Some(key(&normalize(&dir.join("gamemodes/gm.pwn"))));
+        assert_eq!(target("gamemodes/modules/player.pwn"), gm);
+        assert_eq!(target("gamemodes/gm.pwn"), gm);
+        assert_eq!(target("gamemodes/lone.inc"), gm);
+        assert_eq!(target("filterscripts/fs.pwn"), Some(key(&normalize(&dir.join("filterscripts/fs.pwn")))));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
