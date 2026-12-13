@@ -525,7 +525,8 @@ impl<'a> P<'a> {
                 i += 1;
             }
             let seg = i;
-            if self.tag(i) {
+            // `Float:x` is a tag, `foreach (new i : Player)` is not
+            if self.tag(i) && self.toks[i].end == self.toks[i + 1].start {
                 i += 2;
             } else if self.is(i, "{") {
                 i = self.after(i);
@@ -922,6 +923,14 @@ Float:operator+(Float:a, b) { return a; }
         assert_eq!(p.diags[0].msg, "unclosed '{'");
         let p = Parsed::new("f() { a([)]; }".into());
         assert_eq!(p.diags.iter().map(|d| d.msg.as_str()).collect::<Vec<_>>(), ["unclosed '['", "unmatched ']'"]);
+    }
+
+    #[test]
+    fn foreach_variable() {
+        let src = "main() { foreach (new i : Player) { Kick(i); } }";
+        let p = Parsed::new(src.into());
+        assert_eq!(p.locals.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["i"]);
+        assert!(p.local_at("i", src.find("Kick").unwrap()).is_some());
     }
 
     #[test]
