@@ -284,6 +284,42 @@ fn rename_is_guarded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Rename stays inside the program of the file and leaves vendored includes alone.
+#[test]
+fn rename_stays_in_program() {
+    let dir = std::env::temp_dir().join(format!("pawn-lsp-programs-{}", std::process::id()));
+    for d in ["gamemodes", "filterscripts", "pawno/include"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("pawno/include/vendor.inc"), "stock VendorHelper() {}\n").unwrap();
+    let gm_src = "#include <vendor>\nstock Helper() {}\nmain() { Helper(); VendorHelper(); }\n";
+    let fs_src = "stock Helper() {}\nstock Other() { Helper(); }\n";
+    let (gm, fs) = (dir.join("gamemodes/gm.pwn"), dir.join("filterscripts/fs.pwn"));
+    std::fs::write(&gm, gm_src).unwrap();
+    std::fs::write(&fs, fs_src).unwrap();
+    let (gm_uri, fs_uri) = (url_of(&gm), url_of(&fs));
+    let mut c = spawn_client();
+    c.request(1, "initialize", json!({"capabilities": {}, "rootUri": url_of(&dir)}));
+    c.notify("initialized", json!({}));
+    for (uri, text) in [(&gm_uri, gm_src), (&fs_uri, fs_src)] {
+        c.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "pawn", "version": 1, "text": text}}));
+    }
+    let at = |line: u32, character: u32, new: &str| {
+        json!({"textDocument": {"uri": gm_uri}, "position": {"line": line, "character": character}, "newName": new})
+    };
+
+    // fs.pwn has its own Helper and an Other: neither is part of the gamemode
+    let r = c.call(2, "textDocument/rename", at(1, 7, "Other"));
+    let changes = r["result"]["changes"].as_object().unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(changes.keys().collect::<Vec<_>>(), [&gm_uri], "{r}");
+    assert_eq!(changes[&gm_uri].as_array().unwrap().len(), 2, "{r}");
+
+    c.request(4, "shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn url_of(p: &std::path::Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
     if s.starts_with('/') {

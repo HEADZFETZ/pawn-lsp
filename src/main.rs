@@ -408,13 +408,38 @@ impl<'a> Server<'a> {
         None
     }
 
+    /// Open documents and main files: the roots `graph` and `program` start from.
+    fn roots(&self, start: &Rc<Doc>) -> Vec<Rc<Doc>> {
+        let mut v: Vec<Rc<Doc>> = self.open.values().cloned().collect();
+        v.extend(self.mains.iter().filter_map(|m| self.load(m)));
+        v.push(start.clone());
+        v
+    }
+
     /// `start`, everything it includes, plus other open documents and their includes.
     fn graph(&self, start: &Rc<Doc>) -> Vec<Rc<Doc>> {
+        self.walk(self.roots(start))
+    }
+
+    /// The programs `doc` is part of: each root whose includes reach `doc`, with everything it includes.
+    /// Unlike `graph`, a filterscript open next to the gamemode stays out.
+    fn program(&self, doc: &Rc<Doc>) -> Vec<Rc<Doc>> {
+        let k = key(&doc.path);
         let mut seen = HashSet::new();
         let mut out = vec![];
-        let mut stack: Vec<Rc<Doc>> = self.open.values().cloned().collect();
-        stack.extend(self.mains.iter().filter_map(|m| self.load(m)));
-        stack.push(start.clone());
+        for r in self.roots(doc) {
+            let docs = self.walk(vec![r]);
+            if docs.iter().any(|d| key(&d.path) == k) {
+                out.extend(docs.into_iter().filter(|d| seen.insert(key(&d.path))));
+            }
+        }
+        out
+    }
+
+    /// `stack` and everything it includes, each document once.
+    fn walk(&self, mut stack: Vec<Rc<Doc>>) -> Vec<Rc<Doc>> {
+        let mut seen = HashSet::new();
+        let mut out = vec![];
         while let Some(d) = stack.pop() {
             if !seen.insert(key(&d.path)) {
                 continue;
@@ -709,7 +734,9 @@ impl<'a> Server<'a> {
             let refs = refs_in(&doc.p, &name, local);
             return Ok((word, name, vec![(doc, refs, 0)]));
         }
-        let defs = self.defs(&doc, &name, off);
+        let prog = self.program(&doc);
+        let defs: Vec<(&Rc<Doc>, &Symbol)> =
+            prog.iter().flat_map(|d| d.p.all_symbols().filter(|s| s.name == name).map(move |s| (d, s))).collect();
         if defs.is_empty() {
             return Err(format!("'{name}' is not declared in this project"));
         }
@@ -728,7 +755,7 @@ impl<'a> Server<'a> {
             }
         }
         let mut out = vec![];
-        for d in self.graph(&doc) {
+        for d in prog.iter().cloned() {
             let mut refs = refs_in(&d.p, &name, None);
             let in_directives: Vec<(usize, usize)> =
                 directive_words(&d.p, &name).into_iter().filter(|r| !refs.contains(r)).collect();
@@ -758,7 +785,8 @@ impl<'a> Server<'a> {
         let local = doc.p.local_at(&name, off);
         let scope = local.map_or((off, off), |l| (l.sel.0, l.scope_end));
         let local_clash = doc.p.locals.iter().any(|l| l.name == new && l.sel.0 <= scope.1 && l.scope_end >= scope.0);
-        if local_clash || !self.defs(&doc, new, off).is_empty() {
+        let global_clash = || self.program(&doc).iter().any(|d| d.p.all_symbols().any(|s| s.name == new));
+        if local_clash || doc.p.local_at(new, off).is_some() || global_clash() {
             return Err(format!("'{new}' already exists here"));
         }
         // a global use inside a function with a local `new` would read that local after the rename
