@@ -233,7 +233,8 @@ fn rename_is_guarded() {
         public OnTimer() { Helper(2); }\n\
         stock Helper(value) { new tmp = value; return tmp; }\n\
         new gGlobal;\n\
-        main() { CALL_HELPER; LibCall(); }\n";
+        main() { CALL_HELPER; LibCall(); }\n\
+        @Tick() {}\n";
     std::fs::write(&main, src).unwrap();
     let uri = url_of(&main);
     let mut c = spawn_client();
@@ -260,6 +261,8 @@ fn rename_is_guarded() {
 
     assert!(error(&c.call(3, "textDocument/rename", at(5, 9, "OnTick"))).contains("public"));
     assert!(error(&c.call(4, "textDocument/rename", at(8, 25, "Call"))).contains("native"));
+    assert!(error(&c.call(12, "textDocument/rename", at(8, 1, "start"))).contains("entry point"));
+    assert!(error(&c.call(13, "textDocument/rename", at(9, 1, "Tick"))).contains("public"));
     assert!(error(&c.call(5, "textDocument/prepareRename", at(6, 23, ""))).contains("not declared")); // `new`
     assert!(error(&c.call(6, "textDocument/rename", at(6, 8, "1abc"))).contains("not a valid"));
     // locals: clash with a later local of the same scope, or with a global

@@ -713,11 +713,15 @@ impl<'a> Server<'a> {
         if defs.is_empty() {
             return Err(format!("'{name}' is not declared in this project"));
         }
+        if name == "main" {
+            return Err("'main' is the entry point: the compiler and server look for it by this name".into());
+        }
         for (_, s) in &defs {
             if s.kind == SymKind::Native {
                 return Err(format!("'{name}' is a native: the server or a plugin provides it under this name"));
             }
-            if s.kind == SymKind::Forward || s.sig_prefix.split_whitespace().any(|w| w == "public") {
+            // `@Name()` is public without the keyword
+            if s.kind == SymKind::Forward || name.starts_with('@') || s.sig_prefix.split_whitespace().any(|w| w == "public") {
                 return Err(format!(
                     "'{name}' is public: callbacks, SetTimer and CallLocalFunction call it by its name in a string"
                 ));
