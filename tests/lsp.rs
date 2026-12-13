@@ -35,11 +35,15 @@ impl Client {
         serde_json::from_slice(&buf).unwrap()
     }
     fn request(&mut self, id: i64, method: &str, params: Value) -> Value {
+        self.call(id, method, params)["result"].clone()
+    }
+    /// Whole response, including `error`.
+    fn call(&mut self, id: i64, method: &str, params: Value) -> Value {
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         loop {
             let m = self.read();
             if m.get("id") == Some(&json!(id)) {
-                return m["result"].clone();
+                return m;
             }
             self.notifications.push(m);
         }
@@ -202,6 +206,63 @@ new gMoney[100];
     let hover = c.request(3, "textDocument/hover", json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 50}}));
     assert!(hover["contents"]["value"].as_str().unwrap().contains("native LibCall()"), "{hover}");
     c.request(4, "shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rename_is_guarded() {
+    let dir = std::env::temp_dir().join(format!("pawn-lsp-rename-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("include")).unwrap();
+    std::fs::write(dir.join("include/lib.inc"), "native LibCall();\n").unwrap();
+    let main = dir.join("gm.pwn");
+    let src = "#include <lib>\n\
+        #define CALL_HELPER Helper(1)\n\
+        #if defined Helper\n\
+        #endif\n\
+        forward OnTimer();\n\
+        public OnTimer() { Helper(2); }\n\
+        stock Helper(value) { new tmp = value; return tmp; }\n\
+        new gGlobal;\n\
+        main() { CALL_HELPER; LibCall(); }\n";
+    std::fs::write(&main, src).unwrap();
+    let uri = url_of(&main);
+    let mut c = spawn_client();
+    c.request(1, "initialize", json!({"capabilities": {}, "rootUri": url_of(&dir)}));
+    c.notify("initialized", json!({}));
+    c.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "pawn", "version": 1, "text": src}}));
+    let at = |line: u32, character: u32, new: &str| {
+        json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}, "newName": new})
+    };
+    let edits = |r: &Value| -> Vec<(u64, u64)> {
+        let mut v: Vec<(u64, u64)> = r["result"]["changes"][&uri].as_array().unwrap().iter()
+            .map(|e| (e["range"]["start"]["line"].as_u64().unwrap(), e["range"]["start"]["character"].as_u64().unwrap()))
+            .collect();
+        v.sort();
+        v
+    };
+    let error = |r: &Value| r["error"]["message"].as_str().unwrap_or("").to_string();
+
+    // function: code and preprocessor lines, plus a warning about the macro hits
+    let r = c.call(2, "textDocument/rename", at(6, 8, "Assist"));
+    assert_eq!(edits(&r), [(1, 20), (2, 12), (5, 19), (6, 6)], "{r}");
+    let warn = c.notifications.iter().find(|n| n["method"] == "window/showMessage").expect("macro warning");
+    assert!(warn["params"]["message"].as_str().unwrap().contains("2 in gm.pwn"), "{warn}");
+
+    assert!(error(&c.call(3, "textDocument/rename", at(5, 9, "OnTick"))).contains("public"));
+    assert!(error(&c.call(4, "textDocument/rename", at(8, 25, "Call"))).contains("native"));
+    assert!(error(&c.call(5, "textDocument/prepareRename", at(6, 23, ""))).contains("not declared")); // `new`
+    assert!(error(&c.call(6, "textDocument/rename", at(6, 8, "1abc"))).contains("not a valid"));
+    // locals: clash with a later local of the same scope, or with a global
+    assert!(error(&c.call(7, "textDocument/rename", at(6, 15, "tmp"))).contains("already exists"));
+    assert!(error(&c.call(8, "textDocument/rename", at(6, 27, "gGlobal"))).contains("already exists"));
+    let r = c.call(9, "textDocument/rename", at(6, 27, "copy"));
+    assert_eq!(edits(&r), [(6, 26), (6, 46)], "{r}");
+    let r = c.call(10, "textDocument/prepareRename", at(6, 27, ""));
+    assert_eq!(r["result"]["start"], json!({"line": 6, "character": 26}), "{r}");
+
+    c.request(11, "shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);

@@ -10,7 +10,7 @@ use lsp_types::notification::{
     PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
-    Completion, DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest, GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _,
+    Completion, DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest, GotoDefinition, HoverRequest, InlayHintRequest, PrepareRenameRequest, References, Rename, Request as _,
     SemanticTokensFullDeltaRequest, SemanticTokensFullRequest, SignatureHelpRequest, WorkspaceSymbolRequest,
 };
 use lsp_types::*;
@@ -183,6 +183,25 @@ fn param_name(text: &str) -> Option<&str> {
             }
         }
     }
+}
+
+/// Whole-word `name` inside preprocessor lines (macro bodies, `#if defined`), not in `#include` paths.
+fn directive_words(p: &Parsed, name: &str) -> Vec<(usize, usize)> {
+    let b = p.src.as_bytes();
+    let mut out = vec![];
+    for t in p.tokens.iter().filter(|t| t.kind == lexer::Kind::Directive) {
+        let text = &p.src[t.start..t.end];
+        if text[1..].trim_start().starts_with("include") || text[1..].trim_start().starts_with("tryinclude") {
+            continue;
+        }
+        for (i, _) in text.match_indices(name) {
+            let (s, e) = (t.start + i, t.start + i + name.len());
+            if !lexer::is_ident(b[s - 1]) && !b.get(e).is_some_and(|&c| lexer::is_ident(c)) {
+                out.push((s, e));
+            }
+        }
+    }
+    out
 }
 
 /// Occurrences of `name` in one file: of the local declared at `local`, or of the global (not shadowed).
@@ -649,6 +668,88 @@ impl<'a> Server<'a> {
         Some(out)
     }
 
+    /// What a rename at `tdp` would change: the word, and every occurrence per document.
+    #[allow(clippy::type_complexity)]
+    fn rename_target(
+        &self,
+        tdp: &TextDocumentPositionParams,
+    ) -> std::result::Result<((usize, usize), String, Vec<(Rc<Doc>, Vec<(usize, usize)>, usize)>), String> {
+        let (doc, off) = self.at(tdp).ok_or("no document")?;
+        let word = doc.p.ident_at(off).ok_or("no symbol under the cursor")?;
+        let name = doc.p.src[word.0..word.1].to_string();
+        let local = doc.p.local_at(&name, off).map(|l| l.sel);
+        if local.is_some() {
+            let refs = refs_in(&doc.p, &name, local);
+            return Ok((word, name, vec![(doc, refs, 0)]));
+        }
+        let defs = self.defs(&doc, &name, off);
+        if defs.is_empty() {
+            return Err(format!("'{name}' is not declared in this project"));
+        }
+        for (_, s) in &defs {
+            if s.kind == SymKind::Native {
+                return Err(format!("'{name}' is a native: the server or a plugin provides it under this name"));
+            }
+            if s.kind == SymKind::Forward || s.sig_prefix.split_whitespace().any(|w| w == "public") {
+                return Err(format!(
+                    "'{name}' is public: callbacks, SetTimer and CallLocalFunction call it by its name in a string"
+                ));
+            }
+        }
+        let mut out = vec![];
+        for d in self.graph(&doc) {
+            let mut refs = refs_in(&d.p, &name, None);
+            let in_directives: Vec<(usize, usize)> =
+                directive_words(&d.p, &name).into_iter().filter(|r| !refs.contains(r)).collect();
+            let n = in_directives.len();
+            refs.extend(in_directives);
+            if !refs.is_empty() {
+                out.push((d, refs, n));
+            }
+        }
+        Ok((word, name, out))
+    }
+
+    fn prepare_rename(&mut self, p: TextDocumentPositionParams) -> std::result::Result<Option<PrepareRenameResponse>, String> {
+        let (word, ..) = self.rename_target(&p)?;
+        let doc = self.doc(&p.text_document.uri).ok_or("no document")?;
+        Ok(Some(PrepareRenameResponse::Range(range(&doc.p, word))))
+    }
+
+    fn rename(&mut self, p: RenameParams) -> std::result::Result<Option<WorkspaceEdit>, String> {
+        let new = p.new_name.trim();
+        if new.is_empty() || new.as_bytes()[0].is_ascii_digit() || !new.bytes().all(lexer::is_ident) || KEYWORDS.contains(&new) {
+            return Err(format!("'{new}' is not a valid PAWN name"));
+        }
+        let (_, name, targets) = self.rename_target(&p.text_document_position)?;
+        // a clash breaks the build, or worse: a local shadowing a global (warning 219) reads the wrong variable
+        let (doc, off) = self.at(&p.text_document_position).ok_or("no document")?;
+        let scope = doc.p.local_at(&name, off).map_or((off, off), |l| (l.sel.0, l.scope_end));
+        let local_clash = doc.p.locals.iter().any(|l| l.name == new && l.sel.0 <= scope.1 && l.scope_end >= scope.0);
+        if local_clash || !self.defs(&doc, new, off).is_empty() {
+            return Err(format!("'{new}' already exists here"));
+        }
+        let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+        let mut macro_hits = vec![];
+        for (d, refs, in_directives) in &targets {
+            if *in_directives > 0 {
+                macro_hits.push(format!("{} in {}", in_directives, d.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())));
+            }
+            let edits = refs.iter().map(|&r| TextEdit::new(range(&d.p, r), new.to_string())).collect();
+            changes.insert(d.uri.clone(), edits);
+        }
+        if !macro_hits.is_empty() {
+            self.notify::<ShowMessage>(ShowMessageParams {
+                typ: MessageType::WARNING,
+                message: format!(
+                    "Renamed '{name}' also inside #define/#if lines ({}). Names built by macros (e.g. cmd_%0) are not found: check them.",
+                    macro_hits.join(", ")
+                ),
+            });
+        }
+        Ok(Some(WorkspaceEdit { changes: Some(changes), ..Default::default() }))
+    }
+
     fn signature_help(&mut self, p: SignatureHelpParams) -> Option<SignatureHelp> {
         let (doc, off) = self.at(&p.text_document_position_params)?;
         let toks = &doc.p.tokens;
@@ -918,6 +1019,21 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// Like `reply`, but the handler can refuse with a message the editor shows.
+    fn try_reply<R: lsp_types::request::Request>(
+        &mut self,
+        req: Request,
+        f: fn(&mut Self, R::Params) -> std::result::Result<R::Result, String>,
+    ) -> Response {
+        match serde_json::from_value::<R::Params>(req.params) {
+            Ok(p) => match f(self, p) {
+                Ok(r) => Response::new_ok(req.id, r),
+                Err(e) => Response::new_err(req.id, ErrorCode::RequestFailed as i32, e),
+            },
+            Err(e) => Response::new_err(req.id, ErrorCode::InvalidParams as i32, e.to_string()),
+        }
+    }
+
     fn request(&mut self, req: Request) -> Response {
         match req.method.as_str() {
             Completion::METHOD => self.reply::<Completion>(req, Self::completion),
@@ -926,6 +1042,8 @@ impl<'a> Server<'a> {
             References::METHOD => self.reply::<References>(req, Self::references),
             DocumentHighlightRequest::METHOD => self.reply::<DocumentHighlightRequest>(req, Self::document_highlight),
             FoldingRangeRequest::METHOD => self.reply::<FoldingRangeRequest>(req, Self::folding_ranges),
+            PrepareRenameRequest::METHOD => self.try_reply::<PrepareRenameRequest>(req, Self::prepare_rename),
+            Rename::METHOD => self.try_reply::<Rename>(req, Self::rename),
             InlayHintRequest::METHOD => self.reply::<InlayHintRequest>(req, Self::inlay_hints),
             SignatureHelpRequest::METHOD => self.reply::<SignatureHelpRequest>(req, Self::signature_help),
             DocumentSymbolRequest::METHOD => self.reply::<DocumentSymbolRequest>(req, Self::document_symbols),
@@ -1001,6 +1119,7 @@ fn run(conn: Connection) -> Result<()> {
         document_highlight_provider: Some(OneOf::Left(true)),
         inlay_hint_provider: Some(OneOf::Left(true)),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+        rename_provider: Some(OneOf::Right(RenameOptions { prepare_provider: Some(true), work_done_progress_options: Default::default() })),
         document_symbol_provider: Some(OneOf::Left(true)),
         workspace_symbol_provider: Some(OneOf::Left(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
