@@ -103,6 +103,7 @@ struct Server<'a> {
     conn: &'a Connection,
     root: Option<PathBuf>,
     include_paths: Vec<PathBuf>,
+    lib_dirs: Vec<PathBuf>,
     compiler: Option<CompilerCfg>,
     mains: Vec<PathBuf>,
     open: HashMap<String, Rc<Doc>>,
@@ -320,6 +321,12 @@ impl<'a> Server<'a> {
             }
         }
         include_paths.retain(|p| p.is_dir());
+        // vendored code that a rename must not touch: include paths outside the project, compiler and sampctl folders
+        let mut lib_dirs: Vec<PathBuf> =
+            include_paths.iter().filter(|p| root.as_ref().is_none_or(|r| !p.starts_with(r))).cloned().collect();
+        if let Some(r) = &root {
+            lib_dirs.extend(["pawno", "qawno", "dependencies"].map(|d| r.join(d)));
+        }
         let mains = root.as_ref().map(|r| find_mains(r, &cfg)).unwrap_or_default();
         let compiler = cfg.compiler.map(|mut c| {
             // "pawno/pawncc.exe" is relative to the project; a bare "pawncc" is looked up in PATH
@@ -332,6 +339,7 @@ impl<'a> Server<'a> {
             conn,
             root,
             include_paths: include_paths.iter().map(|p| normalize(p)).collect(),
+            lib_dirs: lib_dirs.iter().map(|p| normalize(p)).collect(),
             compiler,
             mains,
             open: HashMap::new(),
@@ -370,6 +378,11 @@ impl<'a> Server<'a> {
         });
         self.disk.borrow_mut().insert(k, (mtime, doc.clone()));
         Some(doc)
+    }
+
+    fn is_library(&self, p: &Path) -> bool {
+        let k = key(p);
+        self.lib_dirs.iter().any(|d| k.strip_prefix(&key(d)).is_some_and(|r| r.starts_with(['/', '\\'])))
     }
 
     fn doc(&self, uri: &Url) -> Option<Rc<Doc>> {
@@ -743,7 +756,13 @@ impl<'a> Server<'a> {
         if name == "main" {
             return Err("'main' is the entry point: the compiler and server look for it by this name".into());
         }
-        for (_, s) in &defs {
+        for (d, s) in &defs {
+            if self.is_library(&d.path) {
+                return Err(format!(
+                    "'{name}' comes from the library include {}: renaming it would change a vendored file",
+                    d.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())
+                ));
+            }
             if s.kind == SymKind::Native {
                 return Err(format!("'{name}' is a native: the server or a plugin provides it under this name"));
             }

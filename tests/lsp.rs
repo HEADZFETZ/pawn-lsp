@@ -314,6 +314,9 @@ fn rename_stays_in_program() {
     assert_eq!(changes.keys().collect::<Vec<_>>(), [&gm_uri], "{r}");
     assert_eq!(changes[&gm_uri].as_array().unwrap().len(), 2, "{r}");
 
+    let r = c.call(3, "textDocument/rename", at(2, 21, "Mine"));
+    assert!(r["error"]["message"].as_str().unwrap_or("").contains("library include vendor.inc"), "{r}");
+
     c.request(4, "shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
