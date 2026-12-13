@@ -2,4 +2,121 @@
 
 # PAWN LSP
 
+Language server for [PAWN](https://sampwiki.blast.hk/wiki/PAWN_for_Beginners) (SA-MP / open.mp), written in Rust.
+Works with any LSP client: Neovim, Vim, Helix, VS Code, ...
+
+## Features
+
+| Feature | Notes |
+| --- | --- |
+| Completion | functions, natives, macros, enums, globals, locals/params in scope, keywords, `#` directives |
+| Hover | signature + doc comment (`///`, `/** */`, pawndoc XML rendered as markdown) |
+| Go to definition | across `#include`s, locals and parameters |
+| References | in the file, its includes and other open files |
+| Signature help | active parameter while typing a call |
+| Document symbols | outline incl. enum members |
+| Semantic highlighting | natives vs. own functions, macros, enum members, tags, globals vs. locals vs. parameters (knows everything from your includes) |
+| Diagnostics | unterminated strings/comments, unbalanced brackets, missing include files, and **real compiler errors via `pawncc` on save** (optional) |
+
+Includes are resolved like the compiler: `"file"` relative to the current file first, `<file>` via the include paths;
+extensions `.inc`, `.p`, `.pawn`, `.pwn` are tried.
+Default include paths (if they exist): `<root>/include`, `<root>/pawno/include`, `<root>/qawno/include`, `<root>/dependencies/*` (sampctl).
+
+## Build
+
+```sh
+cargo install --path .     # installs `pawn-lsp` into ~/.cargo/bin
+```
+
+## Configuration (`initializationOptions`)
+
+```json
+{
+  "includePaths": ["include", "C:/samp/pawno/include"],
+  "compiler": {
+    "path": "pawncc",
+    "args": ["-;+", "-(+", "-d3"],
+    "main": "gamemodes/gm.pwn"
+  }
+}
+```
+
+- `includePaths`: relative paths are relative to the workspace root.
+- `compiler` (optional): runs on save in the background (the editor stays responsive; a newer save cancels the
+  running compile). Without `main`, the saved file is compiled (`.inc` files are skipped), so set `main` when you
+  mostly edit includes. A `path` with a slash (`pawno/pawncc.exe`) is relative to the workspace root, a bare name is
+  looked up in `PATH`. `-i` include paths and `-o<tmp>` are added automatically; the `.amx` goes to the temp dir
+  and is deleted, your build output is never touched.
+
+## Syntax highlighting (Vim and Neovim)
+
+`editors/vim` is a small plugin: filetype detection (`*.pwn`, `*.pawn`, and `*.inc` files that look like PAWN),
+syntax file (keywords, tags like `Float:`, strings with `%d` format specifiers and `{FF0000}` colour codes, `%0` macro
+arguments, preprocessor) and `commentstring`. It works without the LSP; the semantic tokens of pawn-lsp refine it.
+
+```lua
+vim.opt.rtp:append('/path/to/pawn-lsp/editors/vim')          -- Neovim
+-- lazy.nvim: { dir = '/path/to/pawn-lsp/editors/vim' }
+```
+
+```vim
+set rtp+=/path/to/pawn-lsp/editors/vim                        " Vim (before `filetype plugin on`)
+```
+
+## Neovim (0.11+)
+
+```lua
+vim.lsp.config('pawn_lsp', {
+  cmd = { 'pawn-lsp' },
+  filetypes = { 'pawn' },
+  root_markers = { 'pawn.json', 'server.cfg', 'config.json', '.git' },
+  init_options = {
+    includePaths = { 'include', 'pawno/include' },
+    -- compiler = { path = 'pawncc', args = { '-;+', '-(+' } },
+  },
+})
+vim.lsp.enable('pawn_lsp')
+```
+
+Older Neovim: same table via `vim.lsp.start({ name = 'pawn_lsp', cmd = { 'pawn-lsp' }, root_dir = vim.fs.root(0, { '.git' }), init_options = {...} })`
+in a `FileType pawn` autocmd.
+
+## Vim
+
+[vim-lsp](https://github.com/prabirshrestha/vim-lsp):
+
+```vim
+au User lsp_setup call lsp#register_server({
+    \ 'name': 'pawn-lsp',
+    \ 'cmd': ['pawn-lsp'],
+    \ 'allowlist': ['pawn'],
+    \ 'initialization_options': {'includePaths': ['include', 'pawno/include']},
+    \ })
+```
+
+[coc.nvim](https://github.com/neoclide/coc.nvim) `coc-settings.json`:
+
+```json
+{
+  "languageserver": {
+    "pawn": {
+      "command": "pawn-lsp",
+      "filetypes": ["pawn"],
+      "rootPatterns": ["pawn.json", ".git"],
+      "initializationOptions": { "includePaths": ["include", "pawno/include"] }
+    }
+  }
+}
+```
+
+## Development
+
+```sh
+cargo test                                                      # unit + end-to-end over stdio
+PAWN_INCLUDE_DIR=/path/to/include cargo test -- --ignored --nocapture   # parse real includes
+```
+
+Limits: the parser extracts declarations, it is not a full PAWN grammar. Heavy macro libraries (YSI `hook`, `task`, ...)
+are recognised only partly; both branches of `#if/#else` are parsed. Use the `compiler` option for exact errors.
+
 Created in [T3 Code](https://t3.codes).
