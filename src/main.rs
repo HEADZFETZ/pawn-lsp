@@ -187,9 +187,13 @@ fn directive_words(p: &Parsed, name: &str) -> Vec<(usize, usize)> {
         if text[1..].trim_start().starts_with("include") || text[1..].trim_start().starts_with("tryinclude") {
             continue;
         }
+        // `#define LABEL "Helper"`: text in quotes is not a use of the name
+        let tb = text.as_bytes();
+        let quotes: Vec<usize> = (0..tb.len()).filter(|&k| tb[k] == b'"' && (k == 0 || tb[k - 1] != b'\\')).collect();
+        let quoted = |k: usize| quotes.iter().filter(|&&q| q < k).count() % 2 == 1;
         for (i, _) in text.match_indices(name) {
             let (s, e) = (t.start + i, t.start + i + name.len());
-            if !lexer::is_ident(b[s - 1]) && !b.get(e).is_some_and(|&c| lexer::is_ident(c)) {
+            if !quoted(i) && !lexer::is_ident(b[s - 1]) && !b.get(e).is_some_and(|&c| lexer::is_ident(c)) {
                 out.push((s, e));
             }
         }
@@ -1215,6 +1219,13 @@ mod tests {
         assert_eq!(param_name("len = sizeof (output)"), Some("len"));
         assert_eq!(param_name("..."), None);
         assert_eq!(param_name("OPEN_MP_TAGS:..."), None);
+    }
+
+    #[test]
+    fn directive_words_skip_strings() {
+        let p = Parsed::new("#define LABEL \"Helper\" Helper(\"x\\\"Helper\")\n".into());
+        let s = p.src.find("Helper(").unwrap();
+        assert_eq!(directive_words(&p, "Helper"), [(s, s + 6)]);
     }
 
     #[test]
