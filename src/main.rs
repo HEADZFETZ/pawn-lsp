@@ -467,7 +467,8 @@ impl<'a> Server<'a> {
     fn completion(&mut self, p: CompletionParams) -> Option<CompletionResponse> {
         let (doc, off) = self.at(&p.text_document_position)?;
         let before = &doc.p.src[doc.p.line_start(off)..off];
-        if before.trim_start().starts_with('#') && !before.contains(char::is_whitespace) {
+        let t = before.trim_start();
+        if t.starts_with('#') && !t.contains(char::is_whitespace) {
             let items = DIRECTIVES
                 .iter()
                 .map(|d| CompletionItem { label: d.to_string(), kind: Some(CompletionItemKind::KEYWORD), ..Default::default() })
