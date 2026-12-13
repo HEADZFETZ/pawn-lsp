@@ -169,6 +169,13 @@ fn end_to_end() {
     let msgs: Vec<&str> = diag["params"]["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap()).collect();
     assert_eq!(msgs, ["cannot find include file \"missing\""]);
 
+    // the include appears, the file is saved: the warning goes away
+    std::fs::write(dir.join("include/missing.inc"), "").unwrap();
+    c.notify("textDocument/didSave", json!({"textDocument": {"uri": uri}}));
+    c.request(19, "textDocument/documentSymbol", json!({"textDocument": {"uri": uri}}));
+    let diag = c.notifications.iter().rev().find(|n| n["method"] == "textDocument/publishDiagnostics").unwrap();
+    assert_eq!(diag["params"]["diagnostics"], json!([]), "{diag}");
+
     c.request(9, "shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());

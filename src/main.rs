@@ -1175,6 +1175,11 @@ impl<'a> Server<'a> {
             }
             DidSaveTextDocument::METHOD => {
                 self.resolved.borrow_mut().clear();
+                // an include created since the last check: drop its "cannot find" warning
+                let docs: Vec<Rc<Doc>> = self.open.values().cloned().collect();
+                for d in docs {
+                    self.publish(&d);
+                }
                 if let Ok(p) = serde_json::from_value::<DidSaveTextDocumentParams>(n.params) {
                     self.compile(&path_of(&p.text_document.uri));
                 }
