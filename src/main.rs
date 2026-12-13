@@ -1,0 +1,780 @@
+mod compiler;
+mod lexer;
+mod parser;
+
+use compiler::{CDiag, CompilerCfg};
+use crossbeam_channel::{select, unbounded, Sender};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use lsp_types::notification::{
+    DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument, Notification as _,
+    PublishDiagnostics, ShowMessage,
+};
+use lsp_types::request::{
+    Completion, DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
+    SemanticTokensFullRequest, SignatureHelpRequest,
+};
+use lsp_types::*;
+use parser::{Parsed, SymKind, Symbol};
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::error::Error;
+use std::path::{Component, Path, PathBuf};
+use std::process::Child;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::SystemTime;
+
+type Result<T> = std::result::Result<T, Box<dyn Error + Sync + Send>>;
+
+const KEYWORDS: &[&str] = &[
+    "assert", "break", "case", "char", "const", "continue", "default", "defined", "do", "else", "enum", "exit",
+    "for", "forward", "goto", "if", "native", "new", "operator", "public", "return", "sizeof", "sleep", "state",
+    "static", "stock", "switch", "tagof", "while", "true", "false", "Float", "bool",
+];
+/// Semantic token legend; indices are used in `semantic_tokens`.
+const TOKEN_TYPES: [SemanticTokenType; 6] = [
+    SemanticTokenType::FUNCTION,
+    SemanticTokenType::MACRO,
+    SemanticTokenType::ENUM_MEMBER,
+    SemanticTokenType::TYPE,
+    SemanticTokenType::VARIABLE,
+    SemanticTokenType::PARAMETER,
+];
+const T_FUNCTION: u32 = 0;
+const T_MACRO: u32 = 1;
+const T_ENUM_MEMBER: u32 = 2;
+const T_TYPE: u32 = 3;
+const T_VARIABLE: u32 = 4;
+const T_PARAMETER: u32 = 5;
+/// bit 0: natives
+const M_DEFAULT_LIBRARY: u32 = 1;
+
+const DIRECTIVES: &[&str] = &[
+    "include", "tryinclude", "define", "undef", "if", "elseif", "else", "endif", "endinput", "error", "warning",
+    "pragma", "assert", "emit", "line", "section",
+];
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Config {
+    include_paths: Vec<String>,
+    compiler: Option<CompilerCfg>,
+}
+
+struct Doc {
+    path: PathBuf,
+    uri: Url,
+    p: Parsed,
+}
+
+struct Server<'a> {
+    conn: &'a Connection,
+    root: Option<PathBuf>,
+    include_paths: Vec<PathBuf>,
+    compiler: Option<CompilerCfg>,
+    open: HashMap<String, Rc<Doc>>,
+    disk: RefCell<HashMap<String, (SystemTime, Rc<Doc>)>>,
+    /// (dir, include, system) -> file; cleared on open/save so new files are found
+    resolved: RefCell<HashMap<(PathBuf, String, bool), Option<PathBuf>>>,
+    cdiags: HashMap<String, (PathBuf, Vec<CDiag>)>,
+    /// compiler runs in a thread (big gamemodes take tens of seconds); only the newest run counts
+    compile_tx: Sender<(u64, Vec<CDiag>)>,
+    compile_gen: u64,
+    /// compile in progress: killed by a newer save and on exit
+    running: Option<(Arc<Mutex<Child>>, JoinHandle<()>)>,
+}
+
+/// Map key for a path; Windows paths are case-insensitive.
+fn key(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('/', "\\").to_lowercase()
+    } else {
+        s.into_owned()
+    }
+}
+
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn path_of(uri: &Url) -> PathBuf {
+    uri.to_file_path().map(|p| normalize(&p)).unwrap_or_else(|_| PathBuf::from(uri.as_str()))
+}
+
+fn range(p: &Parsed, (s, e): (usize, usize)) -> Range {
+    let (a, b) = (p.pos(s), p.pos(e));
+    Range::new(Position::new(a.0, a.1), Position::new(b.0, b.1))
+}
+
+fn markdown(value: String) -> MarkupContent {
+    MarkupContent { kind: MarkupKind::Markdown, value }
+}
+
+/// `typed` chars appear in `label` in order, ignoring case (looser than any client fuzzy matcher).
+fn fuzzy_match(label: &str, typed: &str) -> bool {
+    let mut l = label.bytes().map(|b| b.to_ascii_lowercase());
+    typed.bytes().all(|t| l.any(|c| c == t.to_ascii_lowercase()))
+}
+
+fn completion_kind(k: SymKind) -> CompletionItemKind {
+    match k {
+        SymKind::Function | SymKind::Native | SymKind::Forward => CompletionItemKind::FUNCTION,
+        SymKind::Macro => CompletionItemKind::CONSTANT,
+        SymKind::Enum => CompletionItemKind::ENUM,
+        SymKind::EnumMember => CompletionItemKind::ENUM_MEMBER,
+        SymKind::Variable => CompletionItemKind::VARIABLE,
+    }
+}
+
+fn symbol_kind(k: SymKind) -> SymbolKind {
+    match k {
+        SymKind::Function | SymKind::Native | SymKind::Forward => SymbolKind::FUNCTION,
+        SymKind::Macro => SymbolKind::CONSTANT,
+        SymKind::Enum => SymbolKind::ENUM,
+        SymKind::EnumMember => SymbolKind::ENUM_MEMBER,
+        SymKind::Variable => SymbolKind::VARIABLE,
+    }
+}
+
+impl<'a> Server<'a> {
+    fn new(conn: &'a Connection, init: InitializeParams, compile_tx: Sender<(u64, Vec<CDiag>)>) -> Self {
+        #[allow(deprecated)]
+        let root = init
+            .workspace_folders
+            .as_ref()
+            .and_then(|f| f.first())
+            .map(|f| f.uri.clone())
+            .or(init.root_uri)
+            .and_then(|u| u.to_file_path().ok());
+        let cfg: Config =
+            init.initialization_options.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        let mut include_paths: Vec<PathBuf> = cfg
+            .include_paths
+            .iter()
+            .map(|p| match &root {
+                Some(r) => r.join(p),
+                None => PathBuf::from(p),
+            })
+            .collect();
+        if let Some(r) = &root {
+            for d in ["include", "pawno/include", "qawno/include"] {
+                include_paths.push(r.join(d));
+            }
+            // sampctl packages
+            if let Ok(rd) = std::fs::read_dir(r.join("dependencies")) {
+                for e in rd.flatten() {
+                    include_paths.push(e.path());
+                    include_paths.push(e.path().join("include"));
+                }
+            }
+        }
+        include_paths.retain(|p| p.is_dir());
+        let compiler = cfg.compiler.map(|mut c| {
+            // "pawno/pawncc.exe" is relative to the project; a bare "pawncc" is looked up in PATH
+            if let Some(r) = root.as_ref().filter(|_| c.path.contains(['/', '\\']) && Path::new(&c.path).is_relative()) {
+                c.path = r.join(&c.path).to_string_lossy().into_owned();
+            }
+            c
+        });
+        Server {
+            conn,
+            root,
+            include_paths: include_paths.iter().map(|p| normalize(p)).collect(),
+            compiler,
+            open: HashMap::new(),
+            disk: RefCell::new(HashMap::new()),
+            resolved: RefCell::new(HashMap::new()),
+            cdiags: HashMap::new(),
+            compile_tx,
+            compile_gen: 0,
+            running: None,
+        }
+    }
+
+    fn notify<N: lsp_types::notification::Notification>(&self, params: N::Params) {
+        let _ = self.conn.sender.send(Message::Notification(Notification::new(N::METHOD.to_string(), params)));
+    }
+
+    /// Open document, else cached/parsed file from disk.
+    fn load(&self, path: &Path) -> Option<Rc<Doc>> {
+        let k = key(path);
+        if let Some(d) = self.open.get(&k) {
+            return Some(d.clone());
+        }
+        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+        if let Some((t, d)) = self.disk.borrow().get(&k) {
+            if *t == mtime {
+                return Some(d.clone());
+            }
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let doc = Rc::new(Doc {
+            path: path.to_path_buf(),
+            uri: Url::from_file_path(path).ok()?,
+            p: Parsed::new(String::from_utf8_lossy(&bytes).into_owned()),
+        });
+        self.disk.borrow_mut().insert(k, (mtime, doc.clone()));
+        Some(doc)
+    }
+
+    fn doc(&self, uri: &Url) -> Option<Rc<Doc>> {
+        self.load(&path_of(uri))
+    }
+
+    fn resolve(&self, from: &Path, inc: &parser::Include) -> Option<PathBuf> {
+        let k = (from.parent().unwrap_or(from).to_path_buf(), inc.path.clone(), inc.system);
+        if let Some(r) = self.resolved.borrow().get(&k) {
+            return r.clone();
+        }
+        let r = self.resolve_uncached(from, inc);
+        self.resolved.borrow_mut().insert(k, r.clone());
+        r
+    }
+
+    fn resolve_uncached(&self, from: &Path, inc: &parser::Include) -> Option<PathBuf> {
+        let dir = from.parent().map(Path::to_path_buf);
+        let mut bases: Vec<PathBuf> = vec![];
+        if !inc.system {
+            bases.extend(dir.clone());
+        }
+        bases.extend(self.include_paths.iter().cloned());
+        if inc.system {
+            bases.extend(dir);
+        }
+        let rel = inc.path.replace('\\', "/");
+        for b in &bases {
+            for ext in ["", ".inc", ".p", ".pawn", ".pwn"] {
+                let p = b.join(format!("{rel}{ext}"));
+                if p.is_file() {
+                    return Some(normalize(&p));
+                }
+            }
+        }
+        None
+    }
+
+    /// `start`, everything it includes, plus other open documents and their includes.
+    fn graph(&self, start: &Rc<Doc>) -> Vec<Rc<Doc>> {
+        let mut seen = HashSet::new();
+        let mut out = vec![];
+        let mut stack: Vec<Rc<Doc>> = self.open.values().cloned().collect();
+        stack.push(start.clone());
+        while let Some(d) = stack.pop() {
+            if !seen.insert(key(&d.path)) {
+                continue;
+            }
+            for inc in d.p.includes.iter().rev() {
+                if let Some(x) = self.resolve(&d.path, inc).and_then(|p| self.load(&p)) {
+                    stack.push(x);
+                }
+            }
+            out.push(d);
+        }
+        out
+    }
+
+    /// Definitions of `name` as seen from `off` in `doc`: a local, else globals.
+    fn defs(&self, doc: &Rc<Doc>, name: &str, off: usize) -> Vec<(Rc<Doc>, Symbol)> {
+        if let Some(l) = doc.p.local_at(name, off) {
+            let s = Symbol {
+                name: l.name.clone(),
+                kind: SymKind::Variable,
+                detail: l.detail.clone(),
+                doc: None,
+                sel: l.sel,
+                full: l.sel,
+                params: vec![],
+                sig_prefix: String::new(),
+                children: vec![],
+            };
+            return vec![(doc.clone(), s)];
+        }
+        let mut v: Vec<(Rc<Doc>, Symbol)> = vec![];
+        for d in self.graph(doc) {
+            for s in d.p.all_symbols().filter(|s| s.name == name) {
+                v.push((d.clone(), s.clone()));
+            }
+        }
+        if v.iter().any(|(_, s)| s.kind != SymKind::Forward) {
+            v.retain(|(_, s)| s.kind != SymKind::Forward);
+        }
+        v
+    }
+
+    fn at(&self, tdp: &TextDocumentPositionParams) -> Option<(Rc<Doc>, usize)> {
+        let doc = self.doc(&tdp.text_document.uri)?;
+        let off = doc.p.offset(tdp.position.line, tdp.position.character);
+        Some((doc, off))
+    }
+
+    fn word_at(&self, tdp: &TextDocumentPositionParams) -> Option<(Rc<Doc>, usize, String)> {
+        let (doc, off) = self.at(tdp)?;
+        let (s, e) = doc.p.ident_at(off)?;
+        let name = doc.p.src[s..e].to_string();
+        Some((doc, off, name))
+    }
+
+    // ---- requests ----
+
+    fn completion(&mut self, p: CompletionParams) -> Option<CompletionResponse> {
+        let (doc, off) = self.at(&p.text_document_position)?;
+        let before = &doc.p.src[doc.p.line_start(off)..off];
+        if before.trim_start().starts_with('#') && !before.contains(char::is_whitespace) {
+            let items = DIRECTIVES
+                .iter()
+                .map(|d| CompletionItem { label: d.to_string(), kind: Some(CompletionItemKind::KEYWORD), ..Default::default() })
+                .collect();
+            return Some(CompletionResponse::Array(items));
+        }
+        // big include sets have tens of thousands of symbols: send only those matching the typed word
+        let typed = &before[before.len() - before.bytes().rev().take_while(|&b| lexer::is_ident(b)).count()..];
+        let matches = |label: &str| fuzzy_match(label, typed);
+        let mut seen = HashSet::new();
+        let mut items = vec![];
+        let mut locals: Vec<_> =
+            doc.p.locals.iter().filter(|l| l.sel.1 <= off && off <= l.scope_end && matches(&l.name)).collect();
+        locals.sort_by_key(|l| std::cmp::Reverse(l.sel.0));
+        for l in locals {
+            if seen.insert(l.name.clone()) {
+                items.push(CompletionItem {
+                    label: l.name.clone(),
+                    kind: Some(CompletionItemKind::VARIABLE),
+                    detail: Some(l.detail.clone()),
+                    ..Default::default()
+                });
+            }
+        }
+        for d in self.graph(&doc) {
+            for s in d.p.all_symbols().filter(|s| matches(&s.name)) {
+                if seen.insert(s.name.clone()) {
+                    items.push(CompletionItem {
+                        label: s.name.clone(),
+                        kind: Some(completion_kind(s.kind)),
+                        detail: Some(s.detail.clone()),
+                        documentation: s.doc.clone().map(|d| Documentation::MarkupContent(markdown(d))),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        for k in KEYWORDS.iter().filter(|k| matches(k)) {
+            if seen.insert(k.to_string()) {
+                items.push(CompletionItem { label: k.to_string(), kind: Some(CompletionItemKind::KEYWORD), ..Default::default() });
+            }
+        }
+        Some(CompletionResponse::List(CompletionList { is_incomplete: true, items }))
+    }
+
+    fn hover(&mut self, p: HoverParams) -> Option<Hover> {
+        let (doc, off, name) = self.word_at(&p.text_document_position_params)?;
+        let (d, s) = self.defs(&doc, &name, off).into_iter().next()?;
+        let mut v = format!("```pawn\n{}\n```", s.detail);
+        if let Some(text) = &s.doc {
+            v += &format!("\n\n{text}");
+        }
+        if !Rc::ptr_eq(&d, &doc) {
+            v += &format!("\n\n*{}*", d.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()));
+        }
+        Some(Hover { contents: HoverContents::Markup(markdown(v)), range: None })
+    }
+
+    fn definition(&mut self, p: GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
+        let (doc, off, name) = self.word_at(&p.text_document_position_params)?;
+        let locs: Vec<Location> =
+            self.defs(&doc, &name, off).iter().map(|(d, s)| Location::new(d.uri.clone(), range(&d.p, s.sel))).collect();
+        (!locs.is_empty()).then_some(GotoDefinitionResponse::Array(locs))
+    }
+
+    fn references(&mut self, p: ReferenceParams) -> Option<Vec<Location>> {
+        let (doc, off, name) = self.word_at(&p.text_document_position)?;
+        let is_name = |d: &Doc, t: &lexer::Token| t.kind == lexer::Kind::Ident && d.p.src[t.start..t.end] == name;
+        if let Some(l) = doc.p.local_at(&name, off) {
+            let refs = doc
+                .p
+                .tokens
+                .iter()
+                .filter(|t| is_name(&doc, t) && doc.p.local_at(&name, t.start).is_some_and(|x| x.sel == l.sel))
+                .map(|t| Location::new(doc.uri.clone(), range(&doc.p, (t.start, t.end))))
+                .collect();
+            return Some(refs);
+        }
+        let mut out = vec![];
+        for d in self.graph(&doc) {
+            for t in d.p.tokens.iter().filter(|t| is_name(&d, t) && d.p.local_at(&name, t.start).is_none()) {
+                out.push(Location::new(d.uri.clone(), range(&d.p, (t.start, t.end))));
+            }
+            // macro names live inside directive tokens
+            for s in d.p.all_symbols().filter(|s| s.kind == SymKind::Macro && s.name == name) {
+                out.push(Location::new(d.uri.clone(), range(&d.p, s.sel)));
+            }
+        }
+        Some(out)
+    }
+
+    fn signature_help(&mut self, p: SignatureHelpParams) -> Option<SignatureHelp> {
+        let (doc, off) = self.at(&p.text_document_position_params)?;
+        let toks = &doc.p.tokens;
+        let n = toks.partition_point(|t| t.end <= off);
+        let mut depth = 0;
+        let mut commas = 0;
+        for i in (0..n).rev() {
+            let t = toks[i];
+            match t.kind {
+                lexer::Kind::Directive => return None,
+                lexer::Kind::Punct => {}
+                _ => continue,
+            }
+            match doc.p.src.as_bytes()[t.start] {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
+                b'(' => {
+                    let f = *toks.get(i.checked_sub(1)?)?;
+                    if f.kind != lexer::Kind::Ident {
+                        return None;
+                    }
+                    let sigs: Vec<SignatureInformation> = self
+                        .defs(&doc, &doc.p.src[f.start..f.end], f.start)
+                        .into_iter()
+                        .filter(|(_, s)| s.callable())
+                        .map(|(_, s)| SignatureInformation {
+                            label: format!("{}({})", s.sig_prefix, s.params.join(", ")),
+                            documentation: s.doc.map(|d| Documentation::MarkupContent(markdown(d))),
+                            parameters: Some(
+                                s.params
+                                    .iter()
+                                    .map(|p| ParameterInformation { label: ParameterLabel::Simple(p.clone()), documentation: None })
+                                    .collect(),
+                            ),
+                            active_parameter: None,
+                        })
+                        .collect();
+                    return (!sigs.is_empty()).then_some(SignatureHelp {
+                        signatures: sigs,
+                        active_signature: Some(0),
+                        active_parameter: Some(commas),
+                    });
+                }
+                b'[' | b'{' | b';' => return None,
+                b',' if depth == 0 => commas += 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn document_symbols(&mut self, p: DocumentSymbolParams) -> Option<DocumentSymbolResponse> {
+        let doc = self.doc(&p.text_document.uri)?;
+        #[allow(deprecated)]
+        fn conv(p: &Parsed, s: &Symbol) -> DocumentSymbol {
+            DocumentSymbol {
+                name: if s.name.is_empty() { "enum".into() } else { s.name.clone() },
+                detail: Some(s.detail.clone()),
+                kind: symbol_kind(s.kind),
+                tags: None,
+                deprecated: None,
+                range: range(p, s.full),
+                selection_range: range(p, s.sel),
+                children: (!s.children.is_empty()).then(|| s.children.iter().map(|c| conv(p, c)).collect()),
+            }
+        }
+        Some(DocumentSymbolResponse::Nested(doc.p.symbols.iter().map(|s| conv(&doc.p, s)).collect()))
+    }
+
+    fn semantic_tokens(&mut self, p: SemanticTokensParams) -> Option<SemanticTokensResult> {
+        let doc = self.doc(&p.text_document.uri)?;
+        let graph = self.graph(&doc);
+        let mut globals: HashMap<&str, SymKind> = HashMap::new();
+        for d in &graph {
+            for s in d.p.all_symbols() {
+                globals.entry(&s.name).and_modify(|k| if *k == SymKind::Forward { *k = s.kind }).or_insert(s.kind);
+            }
+        }
+        let p = &doc.p;
+        let mut locals: Vec<&parser::Local> = p.locals.iter().collect();
+        locals.sort_by_key(|l| l.sel.0);
+        let (mut next, mut active) = (0, Vec::<&parser::Local>::new());
+        // macro names sit inside directive tokens
+        let mut out: Vec<(usize, usize, u32, u32)> =
+            p.symbols.iter().filter(|s| s.kind == SymKind::Macro).map(|s| (s.sel.0, s.sel.1, T_MACRO, 0)).collect();
+        let toks = &p.tokens;
+        for (i, t) in toks.iter().enumerate() {
+            if t.kind != lexer::Kind::Ident {
+                continue;
+            }
+            while next < locals.len() && locals[next].sel.0 <= t.start {
+                active.push(locals[next]);
+                next += 1;
+            }
+            active.retain(|l| l.scope_end >= t.start);
+            let name = &p.src[t.start..t.end];
+            let text = |j: usize| toks.get(j).map_or("", |t| &p.src[t.start..t.end]);
+            let class = if let Some(l) = active.iter().rev().find(|l| l.name == name) {
+                (if l.param { T_PARAMETER } else { T_VARIABLE }, 0)
+            } else if let Some(k) = globals.get(name) {
+                match k {
+                    SymKind::Function | SymKind::Forward => (T_FUNCTION, 0),
+                    SymKind::Native => (T_FUNCTION, M_DEFAULT_LIBRARY),
+                    SymKind::Macro => (T_MACRO, 0),
+                    SymKind::Enum => (T_TYPE, 0),
+                    SymKind::EnumMember => (T_ENUM_MEMBER, 0),
+                    SymKind::Variable => (T_VARIABLE, 0),
+                }
+            } else if text(i + 1) == ":" && text(i + 2) != ":" && (matches!(name, "Float" | "bool") || !KEYWORDS.contains(&name)) && text(i.wrapping_sub(1)) != "case" {
+                (T_TYPE, 0) // tag such as Float: or Text3D:
+            } else {
+                continue;
+            };
+            out.push((t.start, t.end, class.0, class.1));
+        }
+        out.sort_by_key(|o| o.0);
+        let (mut line, mut col) = (0, 0);
+        let data = out
+            .into_iter()
+            .map(|(s, e, ty, m)| {
+                let (l, c) = p.pos(s);
+                let tok = SemanticToken {
+                    delta_line: l - line,
+                    delta_start: if l == line { c - col } else { c },
+                    length: p.src[s..e].encode_utf16().count() as u32,
+                    token_type: ty,
+                    token_modifiers_bitset: m,
+                };
+                (line, col) = (l, c);
+                tok
+            })
+            .collect();
+        Some(SemanticTokensResult::Tokens(SemanticTokens { result_id: None, data }))
+    }
+
+    // ---- diagnostics ----
+
+    fn publish(&self, doc: &Doc) {
+        let p = &doc.p;
+        let mut diags: Vec<Diagnostic> = p
+            .diags
+            .iter()
+            .map(|d| Diagnostic {
+                range: range(p, (d.start, d.end)),
+                severity: Some(if d.error { DiagnosticSeverity::ERROR } else { DiagnosticSeverity::WARNING }),
+                source: Some("pawn-lsp".into()),
+                message: d.msg.clone(),
+                ..Default::default()
+            })
+            .collect();
+        for inc in p.includes.iter().filter(|i| !i.optional) {
+            if self.resolve(&doc.path, inc).is_none() {
+                diags.push(Diagnostic {
+                    range: range(p, inc.range),
+                    severity: Some(DiagnosticSeverity::WARNING),
+                    source: Some("pawn-lsp".into()),
+                    message: format!("cannot find include file \"{}\"", inc.path),
+                    ..Default::default()
+                });
+            }
+        }
+        if let Some((_, cds)) = self.cdiags.get(&key(&doc.path)) {
+            diags.extend(cds.iter().map(|c| Diagnostic {
+                range: Range::new(Position::new(c.line_from, 0), Position::new(c.line_to, p.line_len(c.line_to))),
+                severity: Some(if c.error { DiagnosticSeverity::ERROR } else { DiagnosticSeverity::WARNING }),
+                source: Some("pawncc".into()),
+                message: c.msg.clone(),
+                ..Default::default()
+            }));
+        }
+        self.notify::<PublishDiagnostics>(PublishDiagnosticsParams { uri: doc.uri.clone(), diagnostics: diags, version: None });
+    }
+
+    fn compile(&mut self, saved: &Path) {
+        let Some(cfg) = &self.compiler else { return };
+        let target = match &cfg.main {
+            Some(m) => self.root.as_ref().map_or(PathBuf::from(m), |r| r.join(m)),
+            None if saved.extension().is_some_and(|e| e.eq_ignore_ascii_case("inc")) => return,
+            None => saved.to_path_buf(),
+        };
+        self.compile_gen += 1;
+        let job = match compiler::spawn(cfg, &target, &self.include_paths, self.compile_gen) {
+            Ok(j) => j,
+            Err(e) => {
+                self.notify::<ShowMessage>(ShowMessageParams { typ: MessageType::ERROR, message: e });
+                return;
+            }
+        };
+        self.stop_compile();
+        let (child, tx, gen) = (job.child.clone(), self.compile_tx.clone(), self.compile_gen);
+        let handle = std::thread::spawn(move || {
+            let _ = tx.send((gen, job.wait()));
+        });
+        self.running = Some((child, handle));
+    }
+
+    fn stop_compile(&mut self) {
+        if let Some((child, handle)) = self.running.take() {
+            let _ = child.lock().unwrap().kill();
+            let _ = handle.join(); // removes the half-written output
+        }
+    }
+
+    fn compiled(&mut self, gen: u64, out: Vec<CDiag>) {
+        if gen != self.compile_gen {
+            return; // a newer save is compiling
+        }
+        self.running = None;
+        let mut new: HashMap<String, (PathBuf, Vec<CDiag>)> = HashMap::new();
+        for c in out {
+            let p = normalize(&c.file);
+            new.entry(key(&p)).or_insert_with(|| (p, vec![])).1.push(c);
+        }
+        let old = std::mem::replace(&mut self.cdiags, new);
+        let mut paths: HashMap<String, PathBuf> = old.into_iter().map(|(k, (p, _))| (k, p)).collect();
+        paths.extend(self.cdiags.iter().map(|(k, (p, _))| (k.clone(), p.clone())));
+        for path in paths.values() {
+            if let Some(d) = self.load(path) {
+                self.publish(&d);
+            }
+        }
+    }
+
+    // ---- dispatch ----
+
+    fn reply<R: lsp_types::request::Request>(&mut self, req: Request, f: fn(&mut Self, R::Params) -> R::Result) -> Response {
+        match serde_json::from_value::<R::Params>(req.params) {
+            Ok(p) => Response::new_ok(req.id, f(self, p)),
+            Err(e) => Response::new_err(req.id, ErrorCode::InvalidParams as i32, e.to_string()),
+        }
+    }
+
+    fn request(&mut self, req: Request) -> Response {
+        match req.method.as_str() {
+            Completion::METHOD => self.reply::<Completion>(req, Self::completion),
+            HoverRequest::METHOD => self.reply::<HoverRequest>(req, Self::hover),
+            GotoDefinition::METHOD => self.reply::<GotoDefinition>(req, Self::definition),
+            References::METHOD => self.reply::<References>(req, Self::references),
+            SignatureHelpRequest::METHOD => self.reply::<SignatureHelpRequest>(req, Self::signature_help),
+            DocumentSymbolRequest::METHOD => self.reply::<DocumentSymbolRequest>(req, Self::document_symbols),
+            SemanticTokensFullRequest::METHOD => self.reply::<SemanticTokensFullRequest>(req, Self::semantic_tokens),
+            _ => Response::new_err(req.id, ErrorCode::MethodNotFound as i32, format!("unhandled: {}", req.method)),
+        }
+    }
+
+    fn set_text(&mut self, uri: Url, text: String) {
+        let path = path_of(&uri);
+        let doc = Rc::new(Doc { path: path.clone(), uri, p: Parsed::new(text) });
+        self.open.insert(key(&path), doc.clone());
+        self.publish(&doc);
+    }
+
+    fn notification(&mut self, n: Notification) {
+        match n.method.as_str() {
+            DidOpenTextDocument::METHOD => {
+                self.resolved.borrow_mut().clear();
+                if let Ok(p) = serde_json::from_value::<DidOpenTextDocumentParams>(n.params) {
+                    self.set_text(p.text_document.uri, p.text_document.text);
+                }
+            }
+            DidChangeTextDocument::METHOD => {
+                if let Ok(mut p) = serde_json::from_value::<DidChangeTextDocumentParams>(n.params) {
+                    if let Some(c) = p.content_changes.pop() {
+                        self.set_text(p.text_document.uri, c.text);
+                    }
+                }
+            }
+            DidSaveTextDocument::METHOD => {
+                self.resolved.borrow_mut().clear();
+                if let Ok(p) = serde_json::from_value::<DidSaveTextDocumentParams>(n.params) {
+                    self.compile(&path_of(&p.text_document.uri));
+                }
+            }
+            DidCloseTextDocument::METHOD => {
+                if let Ok(p) = serde_json::from_value::<DidCloseTextDocumentParams>(n.params) {
+                    self.open.remove(&key(&path_of(&p.text_document.uri)));
+                    self.notify::<PublishDiagnostics>(PublishDiagnosticsParams {
+                        uri: p.text_document.uri,
+                        diagnostics: vec![],
+                        version: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn run(conn: Connection) -> Result<()> {
+    let caps = ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Options(TextDocumentSyncOptions {
+            open_close: Some(true),
+            change: Some(TextDocumentSyncKind::FULL),
+            save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions { include_text: Some(false) })),
+            ..Default::default()
+        })),
+        completion_provider: Some(CompletionOptions { trigger_characters: Some(vec!["#".into()]), ..Default::default() }),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
+        definition_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
+        document_symbol_provider: Some(OneOf::Left(true)),
+        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
+            legend: SemanticTokensLegend {
+                token_types: TOKEN_TYPES.to_vec(),
+                token_modifiers: vec![SemanticTokenModifier::DEFAULT_LIBRARY],
+            },
+            full: Some(SemanticTokensFullOptions::Bool(true)),
+            ..Default::default()
+        })),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".into(), ",".into()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let init: InitializeParams = serde_json::from_value(conn.initialize(serde_json::to_value(caps)?)?)?;
+    let (compile_tx, compile_rx) = unbounded();
+    let mut server = Server::new(&conn, init, compile_tx);
+    loop {
+        let msg = select! {
+            recv(conn.receiver) -> msg => match msg { Ok(m) => m, Err(_) => break },
+            recv(compile_rx) -> r => {
+                if let Ok((gen, result)) = r {
+                    server.compiled(gen, result);
+                }
+                continue;
+            }
+        };
+        match msg {
+            Message::Request(req) => {
+                if conn.handle_shutdown(&req)? {
+                    break;
+                }
+                let resp = server.request(req);
+                conn.sender.send(Message::Response(resp))?;
+            }
+            Message::Notification(n) => server.notification(n),
+            Message::Response(_) => {}
+        }
+    }
+    server.stop_compile();
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("pawn-lsp {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let (conn, io) = Connection::stdio();
+    run(conn)?;
+    io.join()?;
+    Ok(())
+}
