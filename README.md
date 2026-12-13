@@ -33,6 +33,7 @@ cargo install --path .     # installs `pawn-lsp` into ~/.cargo/bin
 ```json
 {
   "includePaths": ["include", "C:/samp/pawno/include"],
+  "mainFile": "gamemodes/gm.pwn",
   "compiler": {
     "path": "pawncc",
     "args": ["-;+", "-(+", "-d3"],
@@ -42,9 +43,11 @@ cargo install --path .     # installs `pawn-lsp` into ~/.cargo/bin
 ```
 
 - `includePaths`: relative paths are relative to the workspace root.
+- `mainFile`: the gamemode that includes everything. Its symbols are visible in every file, so a module opened on
+  its own still knows the rest of the project. Detected when unset: `compiler.main`, open.mp `config.json`
+  (`pawn.main_scripts`), `server.cfg` (`gamemode0`), sampctl `pawn.json` (`entry`).
 - `compiler` (optional): runs on save in the background (the editor stays responsive; a newer save cancels the
-  running compile). Without `main`, the saved file is compiled (`.inc` files are skipped), so set `main` when you
-  mostly edit includes. A `path` with a slash (`pawno/pawncc.exe`) is relative to the workspace root, a bare name is
+  running compile). Without `main`, the saved `.pwn` is compiled; saving an `.inc` compiles the main file. A `path` with a slash (`pawno/pawncc.exe`) is relative to the workspace root, a bare name is
   looked up in `PATH`. `-i` include paths and `-o<tmp>` are added automatically; the `.amx` goes to the temp dir
   and is deleted, your build output is never touched.
 
