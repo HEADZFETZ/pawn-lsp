@@ -755,10 +755,15 @@ impl<'a> Server<'a> {
         let (_, name, targets) = self.rename_target(&p.text_document_position)?;
         // a clash breaks the build, or worse: a local shadowing a global (warning 219) reads the wrong variable
         let (doc, off) = self.at(&p.text_document_position).ok_or("no document")?;
-        let scope = doc.p.local_at(&name, off).map_or((off, off), |l| (l.sel.0, l.scope_end));
+        let local = doc.p.local_at(&name, off);
+        let scope = local.map_or((off, off), |l| (l.sel.0, l.scope_end));
         let local_clash = doc.p.locals.iter().any(|l| l.name == new && l.sel.0 <= scope.1 && l.scope_end >= scope.0);
         if local_clash || !self.defs(&doc, new, off).is_empty() {
             return Err(format!("'{new}' already exists here"));
+        }
+        // a global use inside a function with a local `new` would read that local after the rename
+        if local.is_none() && targets.iter().any(|(d, refs, _)| refs.iter().any(|r| d.p.local_at(new, r.0).is_some())) {
+            return Err(format!("'{new}' is a local or parameter where '{name}' is used"));
         }
         let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
         let mut macro_hits = vec![];

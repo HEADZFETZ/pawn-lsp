@@ -231,7 +231,7 @@ fn rename_is_guarded() {
         #endif\n\
         forward OnTimer();\n\
         public OnTimer() { Helper(2); }\n\
-        stock Helper(value) { new tmp = value; return tmp; }\n\
+        stock Helper(value) { new tmp = value; return tmp + gGlobal; }\n\
         new gGlobal;\n\
         main() { CALL_HELPER; LibCall(); }\n\
         @Tick() {}\n";
@@ -270,6 +270,11 @@ fn rename_is_guarded() {
     assert!(error(&c.call(8, "textDocument/rename", at(6, 27, "gGlobal"))).contains("already exists"));
     let r = c.call(9, "textDocument/rename", at(6, 27, "copy"));
     assert_eq!(edits(&r), [(6, 26), (6, 46)], "{r}");
+    // global: a local of that name where the global is used would capture it
+    assert!(error(&c.call(14, "textDocument/rename", at(7, 5, "tmp"))).contains("is a local"));
+    assert!(error(&c.call(15, "textDocument/rename", at(7, 5, "value"))).contains("is a local"));
+    let r = c.call(16, "textDocument/rename", at(7, 5, "gTotal"));
+    assert_eq!(edits(&r), [(6, 52), (7, 4)], "{r}");
     let r = c.call(10, "textDocument/prepareRename", at(6, 27, ""));
     assert_eq!(r["result"]["start"], json!({"line": 6, "character": 26}), "{r}");
 
