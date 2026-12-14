@@ -20,7 +20,8 @@ syn match pawnNumber "\<\d[0-9_]*\%(\.\d\+\%([eE][-+]\=\d\+\)\=\)\=\>"
 syn match pawnNumber "\<0x[0-9A-Fa-f_]\+\>"
 syn match pawnNumber "\<0b[01_]\+\>"
 
-syn match  pawnEscape contained "\\\%([nrtab0\\"'%]\|x\x\+;\=\|\d\+;\=\)"
+" \0 is one of the numeric escapes \ddd;
+syn match  pawnEscape contained "\\\%([nrtab\\"'%]\|x\x\+;\=\|\d\+;\=\)"
 syn match  pawnFormat contained "%[-+ 0#]*\%(\d\+\|\*\)\=\%(\.\d\+\)\=[dsifxcbqeuh%]"
 " SA-MP colour embedding: {FF0000}
 syn match  pawnColor  contained "{\x\{6}}"

@@ -69,7 +69,7 @@
             { "include": "#comments" },
             { "name": "string.quoted.other.lt-gt.include.pawn", "match": "<[^>]*>" },
             { "name": "string.quoted.double.include.pawn", "match": "\"[^\"]*\"" },
-            { "name": "string.unquoted.include.pawn", "match": "[^\\s/]+" }
+            { "name": "string.unquoted.include.pawn", "match": "(?:[^\\s/]|/(?![/*]))+" }
           ]
         },
         {
@@ -80,9 +80,9 @@
             "2": { "name": "keyword.control.directive.define.pawn" },
             "3": { "name": "entity.name.function.preprocessor.pawn" }
           },
-          "end": "(?<!\\\\)(?=\\n)|(?<!\\\\)$",
+          "end": "(?=\\n)",
           "patterns": [
-            { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\$" },
+            { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\\\n" },
             { "name": "variable.parameter.macro.pawn", "match": "%\\d" },
             { "include": "#code" }
           ]
@@ -94,9 +94,9 @@
             "1": { "name": "punctuation.definition.directive.pawn" },
             "2": { "name": "keyword.control.directive.pawn" }
           },
-          "end": "(?<!\\\\)(?=\\n)|(?<!\\\\)$",
+          "end": "(?=\\n)",
           "patterns": [
-            { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\$" },
+            { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\\\n" },
             { "include": "#code" }
           ]
         }
@@ -116,7 +116,7 @@
         {
           "name": "string.quoted.double.pawn",
           "begin": "!?\"",
-          "end": "\"|(?<!\\\\)$",
+          "end": "\"|(?=\\n)",
           "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.pawn" } },
           "endCaptures": { "0": { "name": "punctuation.definition.string.end.pawn" } },
           "patterns": [
@@ -132,8 +132,8 @@
     },
     "escapes": {
       "patterns": [
-        { "name": "constant.character.escape.pawn", "match": "\\\\(?:[nrtab0\\\\\"'%e]|x\\h+;?|\\d+;?)" },
-        { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\$" }
+        { "name": "constant.character.escape.pawn", "match": "\\\\(?:[nrtab\\\\\"'%e]|x\\h+;?|\\d+;?)" },
+        { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\\\n" }
       ]
     },
     "format": {
@@ -144,9 +144,9 @@
     },
     "numbers": {
       "patterns": [
-        { "name": "constant.numeric.hex.pawn", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
-        { "name": "constant.numeric.binary.pawn", "match": "\\b0b[01_]+\\b" },
-        { "name": "constant.numeric.decimal.pawn", "match": "\\b\\d[0-9_]*(?:\\.\\d+(?:[eE][-+]?\\d+)?)?\\b" }
+        { "name": "constant.numeric.hex.pawn", "match": "(?<![\\w@])0x[0-9A-Fa-f_]+(?![\\w@])" },
+        { "name": "constant.numeric.binary.pawn", "match": "(?<![\\w@])0b[01_]+(?![\\w@])" },
+        { "name": "constant.numeric.decimal.pawn", "match": "(?<![\\w@])\\d[0-9_]*(?:\\.\\d+(?:[eE][-+]?\\d+)?)?(?![\\w@])" }
       ]
     },
     "keywords": {
@@ -174,7 +174,7 @@
       ]
     },
     "tags": {
-      "comment": "Float:x, bool:y, Text3D:z (not ::, not case labels)",
+      "comment": "Float:x, bool:y, Text3D:z (not ::). Like the Vim syntax, case and goto labels and `a ? b:c` look the same; the semantic tokens of pawn-lsp tell them apart.",
       "match": "(?<![\\w@])(?!(?:case|default)(?![\\w@]))([A-Za-z_@][A-Za-z0-9_@]*)(:)(?!:)",
       "captures": {
         "1": { "name": "entity.name.type.tag.pawn" },
