@@ -4,9 +4,16 @@ import * as path from 'path';
 
 export const BINARY = process.platform === 'win32' ? 'pawn-lsp.exe' : 'pawn-lsp';
 
-function isFile(p: string): boolean {
+/** A file that can be started: on Unix a pawn-lsp without the execute bit is skipped, so the next candidate gets a chance. */
+function isExecutable(p: string): boolean {
   try {
-    return fs.statSync(p).isFile();
+    if (!fs.statSync(p).isFile()) {
+      return false;
+    }
+    if (process.platform !== 'win32') {
+      fs.accessSync(p, fs.constants.X_OK);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -34,7 +41,7 @@ export function findServer(l: Lookup): { path: string } | { tried: string[] } {
   const tried: string[] = [];
   const check = (p: string) => {
     tried.push(p);
-    return isFile(p) ? { path: p } : undefined;
+    return isExecutable(p) ? { path: p } : undefined;
   };
   if (l.configured.trim()) {
     let p = expandHome(l.configured.trim());
@@ -47,7 +54,9 @@ export function findServer(l: Lookup): { path: string } | { tried: string[] } {
   if (bundled) {
     return bundled;
   }
-  for (const dir of (env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean)) {
+  // Windows allows quoted PATH entries: "C:\Program Files\pawn-lsp"
+  const dirs = (env.PATH ?? env.Path ?? '').split(path.delimiter).map((d) => d.replace(/^"(.*)"$/, '$1'));
+  for (const dir of dirs.filter(Boolean)) {
     const found = check(path.join(dir, BINARY));
     if (found) {
       return found;

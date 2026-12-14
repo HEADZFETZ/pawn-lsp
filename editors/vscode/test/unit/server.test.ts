@@ -48,3 +48,21 @@ test('a configured path is relative to the workspace and has no fallback', (t) =
   assert.deepEqual(findServer({ ...base, configured: `tools/${BINARY}` }), { path: own });
   assert.deepEqual(findServer({ ...base, configured: 'missing' }), { tried: [path.join(dir, 'ws', 'missing')] });
 });
+
+test('quoted PATH entries are found', (t) => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const inPath = touch(path.join(dir, 'with space', BINARY));
+  const env = { ...noPath, PATH: `"${path.join(dir, 'with space')}"` };
+  assert.deepEqual(findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env }), { path: inPath });
+});
+
+test('a pawn-lsp without the execute bit is skipped', { skip: process.platform === 'win32' && 'no execute bit on Windows' }, (t) => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.chmodSync(touch(path.join(dir, 'ext', 'server', BINARY)), 0o644);
+  const inPath = touch(path.join(dir, 'bin', BINARY));
+  fs.chmodSync(inPath, 0o755);
+  const env = { ...noPath, PATH: path.join(dir, 'bin') };
+  assert.deepEqual(findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env }), { path: inPath });
+});
