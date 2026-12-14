@@ -21,6 +21,7 @@ test('other languages that use .inc stay as they are', () => {
   assert.ok(!isPawnInclude('/x/lib/util.inc', '<?php\nstock foo(\n'));
   assert.ok(!isPawnInclude('/x/lib/macros.inc', '#macro push2 a, b\npublic main(\n'));
   assert.ok(!isPawnInclude('/x/lib/util.inc', '/* public foo( in a comment line that does not start with it */'));
+  assert.ok(!isPawnInclude('/x/lib/util.inc', 'stock\nfoo(\n'), 'a declaration does not span lines');
 });
 
 test('only .inc files are switched', () => {

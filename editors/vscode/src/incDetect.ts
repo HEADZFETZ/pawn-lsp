@@ -5,7 +5,8 @@ const PROJECT_DIR = /[\\/](pawno|qawno|gamemodes|filterscripts|dependencies)[\\/
 // assembler directives and PHP tags
 const OTHER_LANGUAGE = /#\s*(declare|local|macro)\b|<\?php/;
 // declarations at a line start; bare words like `new` or `enum` also appear in C, TableGen or comments
-const DECLARATION = /(^|\n)[ \t]*(native|forward|stock|public)\s+([A-Za-z_@][A-Za-z0-9_@]*:)?[A-Za-z_@][A-Za-z0-9_@]*\s*\(/;
+// [ \t] and not \s: Vim's \s does not cross line breaks
+const DECLARATION = /(^|\n)[ \t]*(native|forward|stock|public)[ \t]+([A-Za-z_@][A-Za-z0-9_@]*:)?[A-Za-z_@][A-Za-z0-9_@]*[ \t]*\(/;
 const SAMP_HEADER = /#\s*(try)?include\s*[<"](a_samp|a_npc|open\.mp|omp)\b/;
 const FLOAT_TAG = /\bFloat:[A-Za-z0-9_@]/;
 
