@@ -26,7 +26,7 @@
   ],
   "wordPattern": "(-?\\d*\\.\\d\\w*)|([A-Za-z0-9_@]+)",
   "indentationRules": {
-    "increaseIndentPattern": "^.*\\{[^}\"']*$|^\\s*(case\\s.*|default\\s*):\\s*$",
+    "increaseIndentPattern": "^.*\\{[^}\"']*$",
     "decreaseIndentPattern": "^\\s*\\}"
   },
   "folding": {
