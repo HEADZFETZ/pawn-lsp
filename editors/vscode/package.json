@@ -2,7 +2,7 @@
   "name": "pawn-lsp",
   "displayName": "PAWN LSP",
   "description": "PAWN (SA-MP / open.mp) language support powered by pawn-lsp: completion, navigation, rename, semantic highlighting and pawncc diagnostics",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "hnstcK",
   "repository": {
     "type": "git",
