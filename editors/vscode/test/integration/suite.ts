@@ -127,6 +127,25 @@ const tests: [string, () => Promise<void>][] = [
     },
   ],
   [
+    'a server that never answers initialize does not block later starts',
+    async () => {
+      const hang = process.env.PAWN_TEST_HANG_SERVER;
+      assert.ok(hang, 'runTests sets PAWN_TEST_HANG_SERVER');
+      const cfg = () => vscode.workspace.getConfiguration('pawn');
+      const doc = await vscode.workspace.openTextDocument(file('gamemodes/gm.pwn'));
+      // replaced by the next restart before its timeout
+      await cfg().update('server.path', hang, vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 500));
+      await cfg().update('server.path', undefined, vscode.ConfigurationTarget.Global);
+      assert.match(await hoverAt(doc, new vscode.Position(3, 8)), /AddOne\(value\)/);
+      // given up after the start timeout (3 s in the tests)
+      await cfg().update('server.path', hang, vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 4000));
+      await cfg().update('server.path', undefined, vscode.ConfigurationTarget.Global);
+      assert.match(await hoverAt(doc, new vscode.Position(3, 8)), /AddOne\(value\)/);
+    },
+  ],
+  [
     'the server restarts on command and keeps answering',
     async () => {
       await vscode.commands.executeCommand('pawn.restartServer');

@@ -33,7 +33,8 @@ then `pawn-lsp` in `PATH` or in `~/.cargo/bin` (`cargo install --path .` in the 
 
 The server reads its options on start; changing them restarts it. With several workspace folders the first one is
 the project root. In Restricted Mode the server and compiler paths and arguments come only from user settings, and a
-server or compiler path relative to the workspace is used only once the workspace is trusted.
+server or compiler path relative to the workspace is used only once the workspace is trusted. A server that does not
+answer within 30 s is stopped, so a restart or a corrected `pawn.server.path` can start the next one.
 Commands: **PAWN: Restart Language Server**, **PAWN: Show Output**.
 
 ```jsonc

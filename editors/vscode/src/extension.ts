@@ -1,3 +1,4 @@
+import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
 import { initializationOptions, isWorkspaceRelative, RESTART_SETTINGS } from './config';
@@ -10,6 +11,10 @@ let wanted = false;
 let disposed = false;
 // start, restart and stop run one after another, so a server is never spawned while another one still stops
 let queue: Promise<void> = Promise.resolve();
+/** Gives up the start in progress: a server that never answers initialize must not hold the queue. */
+let abortStart: ((why: string) => void) | undefined;
+// the tests shorten it through the environment
+const START_TIMEOUT_MS = Number(process.env.PAWN_LSP_START_TIMEOUT_MS) || 30_000;
 
 function enqueue(op: () => Promise<void>): Promise<void> {
   queue = queue.then(op).catch((e) => output.error(`${e instanceof Error ? e.message : String(e)}`));
@@ -87,9 +92,15 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     output.warn(`pawn.compiler.path "${settings.compilerPath}" is relative to the workspace, which is not trusted: compiler off`);
   }
   output.info(`Starting ${found.path}`);
-  const serverOptions: ServerOptions = {
-    command: found.path,
-    options: { cwd: root?.uri.fsPath },
+  // spawned here and not by the client, so a start that hangs can be ended
+  let child: cp.ChildProcess | undefined;
+  let abandoned = false;
+  const serverOptions: ServerOptions = () => {
+    if (abandoned) {
+      return Promise.reject(new Error('start abandoned'));
+    }
+    child = cp.spawn(found.path, [], { cwd: root?.uri.fsPath });
+    return Promise.resolve(child);
   };
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: 'file', language: 'pawn' }],
@@ -97,16 +108,37 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     outputChannel: output,
   };
   const c = new LanguageClient('pawn', 'PAWN Language Server', serverOptions, clientOptions);
+  let timer: NodeJS.Timeout | undefined;
+  let aborted = false;
+  const gaveUp = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(`pawn-lsp did not answer initialize within ${START_TIMEOUT_MS / 1000} s`), START_TIMEOUT_MS);
+    abortStart = (why) => {
+      aborted = true;
+      resolve(why);
+    };
+  });
+  const started = c.start();
+  started.catch(() => undefined);
   try {
-    await c.start();
+    const why = await Promise.race([started.then(() => undefined), gaveUp]);
+    if (why !== undefined) {
+      throw new Error(why);
+    }
     client = c;
   } catch (e) {
+    abandoned = true;
+    child?.kill();
     output.error(`pawn-lsp failed to start: ${e instanceof Error ? e.message : String(e)}`);
-    void vscode.window.showErrorMessage('PAWN: pawn-lsp failed to start. See the output for details.', 'Show Output').then((p) => {
-      if (p) {
-        output.show();
-      }
-    });
+    if (!aborted) {
+      void vscode.window.showErrorMessage('PAWN: pawn-lsp failed to start. See the output for details.', 'Show Output').then((p) => {
+        if (p) {
+          output.show();
+        }
+      });
+    }
+  } finally {
+    clearTimeout(timer);
+    abortStart = undefined;
   }
 }
 
@@ -126,6 +158,8 @@ function ensureStarted(context: vscode.ExtensionContext): Promise<void> {
 
 function restart(context: vscode.ExtensionContext): Promise<void> {
   wanted = true;
+  // a start that is still waiting for the server is replaced right away instead of after its timeout
+  abortStart?.('replaced by a restart');
   return enqueue(async () => {
     await stop();
     await start(context);
@@ -187,5 +221,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
 export function deactivate(): Promise<void> {
   disposed = true;
+  abortStart?.('extension deactivated');
   return enqueue(stop);
 }

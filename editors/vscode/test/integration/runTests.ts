@@ -18,6 +18,12 @@ async function main(): Promise<void> {
       extensionDevelopmentPath: extensionRoot,
       extensionTestsPath: path.join(__dirname, 'suite'),
       launchArgs: [path.join(extensionRoot, 'test', 'fixture'), '--disable-extensions', '--user-data-dir', userData],
+      extensionTestsEnv: {
+        // the hanging-server test should not wait 30 s
+        PAWN_LSP_START_TIMEOUT_MS: '3000',
+        // node without arguments reads a script from stdin until EOF: a server that never answers initialize
+        PAWN_TEST_HANG_SERVER: process.execPath,
+      },
     });
   } finally {
     // VS Code may still hold files of the profile for a moment after exit (Windows)
