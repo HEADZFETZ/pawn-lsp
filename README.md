@@ -72,6 +72,28 @@ vim.opt.rtp:append('/path/to/pawn-lsp/editors/vim')          -- Neovim
 set rtp+=/path/to/pawn-lsp/editors/vim                        " Vim (before `filetype plugin on`)
 ```
 
+## VS Code
+
+`editors/vscode` is an extension that starts pawn-lsp and adds what the server does not: a TextMate grammar (the
+counterpart of the Vim syntax file), comment/bracket rules, settings and the `.inc` detection of the Vim plugin.
+Release VSIX packages (one per platform, with the server bundled) are attached to the
+[GitHub releases](https://github.com/hnstcK/pawn-lsp/releases); pull requests get temporary builds as CI artifacts.
+
+```sh
+code --install-extension pawn-lsp-win32-x64-1.2.3.vsix
+```
+
+Settings map to the `initializationOptions` above: `pawn.includePaths`, `pawn.mainFile`, `pawn.compiler.path`,
+`pawn.compiler.args`, `pawn.compiler.main`. Without a bundled server the extension uses `pawn.server.path`, `PATH`
+or `~/.cargo/bin`. Build a VSIX yourself with [pnpm](https://pnpm.io):
+
+```sh
+cd editors/vscode
+pnpm install
+pnpm run server     # cargo build --release, copy the binary to server/
+pnpm run package    # pawn-lsp-<version>.vsix
+```
+
 ## Neovim (0.11+)
 
 ```lua
@@ -129,6 +151,10 @@ au User lsp_setup call lsp#register_server({
 ```sh
 cargo test                                                      # unit + end-to-end over stdio
 PAWN_INCLUDE_DIR=/path/to/include cargo test -- --ignored --nocapture   # parse real includes
+
+cd editors/vscode
+pnpm run test:unit                                              # extension logic, no VS Code needed
+pnpm run server && pnpm run test:integration                    # in a downloaded VS Code against the fixture
 ```
 
 Limits: the parser extracts declarations, it is not a full PAWN grammar. Heavy macro libraries (YSI `hook`, `task`, ...)
