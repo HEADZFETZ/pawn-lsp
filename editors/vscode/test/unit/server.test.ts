@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { test } from 'node:test';
+import { BINARY, findServer } from '../../src/server';
+
+function scratch(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'pawn-vscode-'));
+}
+
+function touch(p: string): string {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, '');
+  return p;
+}
+
+const noPath = { PATH: '', CARGO_HOME: path.join(os.tmpdir(), 'pawn-vscode-no-cargo') };
+
+test('the bundled binary wins over PATH', (t) => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bundled = touch(path.join(dir, 'ext', 'server', BINARY));
+  touch(path.join(dir, 'bin', BINARY));
+  const r = findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env: { ...noPath, PATH: path.join(dir, 'bin') } });
+  assert.deepEqual(r, { path: bundled });
+});
+
+test('PATH, then ~/.cargo/bin', (t) => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const inPath = touch(path.join(dir, 'bin', BINARY));
+  const env = { ...noPath, PATH: ['/does/not/exist', path.join(dir, 'bin')].join(path.delimiter) };
+  assert.deepEqual(findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env }), { path: inPath });
+  const cargo = touch(path.join(dir, 'cargo', 'bin', BINARY));
+  assert.deepEqual(
+    findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env: { PATH: '', CARGO_HOME: path.join(dir, 'cargo') } }),
+    { path: cargo },
+  );
+});
+
+test('a configured path is relative to the workspace and has no fallback', (t) => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  touch(path.join(dir, 'ext', 'server', BINARY));
+  const own = touch(path.join(dir, 'ws', 'tools', BINARY));
+  const base = { extensionPath: path.join(dir, 'ext'), workspaceRoot: path.join(dir, 'ws'), env: noPath };
+  assert.deepEqual(findServer({ ...base, configured: `tools/${BINARY}` }), { path: own });
+  assert.deepEqual(findServer({ ...base, configured: 'missing' }), { tried: [path.join(dir, 'ws', 'missing')] });
+});
