@@ -27,7 +27,12 @@ Includes are resolved like the compiler: `"file"` relative to the current file f
 extensions `.inc`, `.p`, `.pawn`, `.pwn` are tried.
 Default include paths (if they exist): `<root>/include`, `<root>/pawno/include`, `<root>/qawno/include`, `<root>/dependencies/*` (sampctl).
 
-## Build
+## Install
+
+Prebuilt servers for Windows, Linux and macOS (x64 and arm64) are attached to the
+[GitHub releases](https://github.com/hnstcK/pawn-lsp/releases) as `pawn-lsp-<target>-<version>.zip` (Windows) or
+`.tar.gz`; put `pawn-lsp` somewhere in your `PATH` (or point your LSP client at it). The Linux builds are static (musl)
+and run on any distribution. To build it yourself:
 
 ```sh
 cargo install --path .     # installs `pawn-lsp` into ~/.cargo/bin
