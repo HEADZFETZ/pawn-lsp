@@ -2,10 +2,12 @@ name: CI
 
 # Pull requests: test, then build temporary VSIX packages versioned <package.json version>-pr.<number>.<UTC timestamp>.
 # Tags vX.Y.Z (SemVer, prereleases like v1.0.0-rc.1 included): test, build VSIX packages with that version and
-# attach them to a GitHub release.
+# attach them to a GitHub release. Pushes to master: test and build <version>-dev.<UTC timestamp>, so the merge result
+# is checked and the caches are saved where every pull request can read them.
 on:
   pull_request:
   push:
+    branches: [master]
     tags: ['v*']
   workflow_dispatch:
 
@@ -46,7 +48,8 @@ jobs:
           esac
           # a tag that is no SemVer version fails before anything is built
           node "$EXT_DIR/scripts/set-version.mjs" --check "$version"
-          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          # a prerelease has a - before any +build part: 1.0.0-rc.1, not 1.0.0+build-1
+          case "${version%%+*}" in *-*) prerelease=true ;; *) prerelease=false ;; esac
           {
             echo "version=$version"
             echo "release=$release"
@@ -156,6 +159,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          flags=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME")
-          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${flags[@]}" dist/*.vsix
+          # a re-run of the tag build replaces the packages of the existing release
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber dist/*.vsix
+          else
+            flags=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME")
+            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${flags[@]}" dist/*.vsix
+          fi

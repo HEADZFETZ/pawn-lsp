@@ -58,6 +58,7 @@ Linux).
 planned release; CI writes the real version into all three with `editors/vscode/scripts/set-version.mjs`:
 
 - pull requests: `<version>-pr.<number>.<UTC yyyyMMddHHmmss>`, temporary VSIX artifacts
+- pushes to `master`: `<version>-dev.<UTC yyyyMMddHHmmss>`, temporary VSIX artifacts
 - tags `vX.Y.Z` (or `vX.Y.Z-rc.N` etc.): that version, VSIX packages attached to a GitHub release (prerelease when
   the version has a `-` part)
 
