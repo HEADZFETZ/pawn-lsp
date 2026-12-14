@@ -1,0 +1,191 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "PAWN",
+  "scopeName": "source.pawn",
+  "comment": "Base colours, ported from editors/vim/syntax/pawn.vim; pawn-lsp adds semantic tokens (natives, macros, enum members, ...) on top.",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#preprocessor" },
+    { "include": "#code" }
+  ],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        { "include": "#keywords" },
+        { "include": "#tags" },
+        { "include": "#functions" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.pawn",
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/",
+          "captures": { "0": { "name": "punctuation.definition.comment.pawn" } },
+          "patterns": [{ "include": "#todo" }]
+        },
+        {
+          "name": "comment.block.pawn",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "captures": { "0": { "name": "punctuation.definition.comment.pawn" } },
+          "patterns": [{ "include": "#todo" }]
+        },
+        {
+          "name": "comment.line.triple-slash.documentation.pawn",
+          "begin": "///",
+          "end": "$",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.pawn" } },
+          "patterns": [{ "include": "#todo" }]
+        },
+        {
+          "name": "comment.line.double-slash.pawn",
+          "begin": "//",
+          "end": "$",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.pawn" } },
+          "patterns": [{ "include": "#todo" }]
+        }
+      ]
+    },
+    "todo": {
+      "match": "\\b(TODO|FIXME|XXX|NOTE|HACK)\\b",
+      "name": "keyword.other.todo.pawn"
+    },
+    "preprocessor": {
+      "patterns": [
+        {
+          "name": "meta.preprocessor.include.pawn",
+          "begin": "^\\s*(#)\\s*((?:try)?include)\\b",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.directive.pawn" },
+            "2": { "name": "keyword.control.directive.include.pawn" }
+          },
+          "end": "(?=\\n)|$",
+          "patterns": [
+            { "include": "#comments" },
+            { "name": "string.quoted.other.lt-gt.include.pawn", "match": "<[^>]*>" },
+            { "name": "string.quoted.double.include.pawn", "match": "\"[^\"]*\"" },
+            { "name": "string.unquoted.include.pawn", "match": "[^\\s/]+" }
+          ]
+        },
+        {
+          "name": "meta.preprocessor.macro.pawn",
+          "begin": "^\\s*(#)\\s*(define)\\s+([A-Za-z_@][A-Za-z0-9_@]*)?",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.directive.pawn" },
+            "2": { "name": "keyword.control.directive.define.pawn" },
+            "3": { "name": "entity.name.function.preprocessor.pawn" }
+          },
+          "end": "(?<!\\\\)(?=\\n)|(?<!\\\\)$",
+          "patterns": [
+            { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\$" },
+            { "name": "variable.parameter.macro.pawn", "match": "%\\d" },
+            { "include": "#code" }
+          ]
+        },
+        {
+          "name": "meta.preprocessor.pawn",
+          "begin": "^\\s*(#)\\s*(undef|if|elseif|else|endif|endinput|error|warning|pragma|assert|emit|line|section|file)\\b",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.directive.pawn" },
+            "2": { "name": "keyword.control.directive.pawn" }
+          },
+          "end": "(?<!\\\\)(?=\\n)|(?<!\\\\)$",
+          "patterns": [
+            { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\$" },
+            { "include": "#code" }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "comment": "raw string: \\\"C:\\dir\" (also !\\\"...\" and \\!\"...\"); backslashes inside are plain text",
+          "name": "string.quoted.double.raw.pawn",
+          "begin": "(?:\\\\!?|!\\\\)\"",
+          "end": "\"|$",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.pawn" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.pawn" } },
+          "patterns": [{ "include": "#format" }]
+        },
+        {
+          "name": "string.quoted.double.pawn",
+          "begin": "!?\"",
+          "end": "\"|(?<!\\\\)$",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.pawn" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.pawn" } },
+          "patterns": [
+            { "include": "#escapes" },
+            { "include": "#format" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.pawn",
+          "match": "'(?:\\\\.|[^\\\\']){1,4}'"
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        { "name": "constant.character.escape.pawn", "match": "\\\\(?:[nrtab0\\\\\"'%e]|x\\h+;?|\\d+;?)" },
+        { "name": "constant.character.escape.line-continuation.pawn", "match": "\\\\$" }
+      ]
+    },
+    "format": {
+      "patterns": [
+        { "name": "constant.other.placeholder.pawn", "match": "%[-+ 0#]*(?:\\d+|\\*)?(?:\\.\\d+)?[dsifxcbqeuh%]" },
+        { "comment": "SA-MP colour embedding: {FF0000}", "name": "constant.other.color.rgb-value.pawn", "match": "\\{\\h{6}\\}" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.pawn", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.binary.pawn", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.decimal.pawn", "match": "\\b\\d[0-9_]*(?:\\.\\d+(?:[eE][-+]?\\d+)?)?\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.pawn",
+          "match": "(?<![\\w@])(?:if|else|switch|case|default|for|while|do|break|continue|return|goto|exit|sleep|state|assert)(?![\\w@])"
+        },
+        {
+          "name": "storage.type.enum.pawn",
+          "match": "(?<![\\w@])enum(?![\\w@])"
+        },
+        {
+          "name": "storage.modifier.pawn",
+          "match": "(?<![\\w@])(?:new|static|stock|public|native|forward|const|operator)(?![\\w@])"
+        },
+        {
+          "name": "keyword.operator.word.pawn",
+          "match": "(?<![\\w@])(?:sizeof|tagof|defined|char)(?![\\w@])"
+        },
+        {
+          "name": "constant.language.boolean.pawn",
+          "match": "(?<![\\w@])(?:true|false)(?![\\w@])"
+        }
+      ]
+    },
+    "tags": {
+      "comment": "Float:x, bool:y, Text3D:z (not ::, not case labels)",
+      "match": "(?<![\\w@])(?!(?:case|default)(?![\\w@]))([A-Za-z_@][A-Za-z0-9_@]*)(:)(?!:)",
+      "captures": {
+        "1": { "name": "entity.name.type.tag.pawn" },
+        "2": { "name": "punctuation.separator.tag.pawn" }
+      }
+    },
+    "functions": {
+      "match": "(?<![\\w@])([A-Za-z_@][A-Za-z0-9_@]*)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.pawn" }
+      }
+    }
+  }
+}

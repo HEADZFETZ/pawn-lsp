@@ -1,0 +1,169 @@
+{
+  "name": "pawn-lsp",
+  "displayName": "PAWN LSP",
+  "description": "PAWN (SA-MP / open.mp) language support powered by pawn-lsp: completion, navigation, rename, semantic highlighting and pawncc diagnostics",
+  "version": "0.1.0",
+  "publisher": "hnstcK",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hnstcK/pawn-lsp.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "pawn",
+    "sa-mp",
+    "samp",
+    "open.mp",
+    "lsp"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/*.{pwn,pawn}",
+    "onLanguage:plaintext"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "pawn",
+        "aliases": [
+          "PAWN",
+          "Pawn",
+          "pawn"
+        ],
+        "extensions": [
+          ".pwn",
+          ".pawn"
+        ],
+        "filenamePatterns": [
+          "**/pawno/**/*.inc",
+          "**/qawno/**/*.inc",
+          "**/gamemodes/**/*.inc",
+          "**/filterscripts/**/*.inc",
+          "**/dependencies/**/*.inc"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/pawn.svg",
+          "dark": "./images/pawn.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pawn",
+        "scopeName": "source.pawn",
+        "path": "./syntaxes/pawn.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "PAWN",
+      "properties": {
+        "pawn.server.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the `pawn-lsp` executable. Empty: the binary bundled with the extension, then `pawn-lsp` in `PATH` or `~/.cargo/bin`. Relative paths are resolved against the first workspace folder."
+        },
+        "pawn.includePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "Extra include folders, relative to the workspace root or absolute. `include`, `pawno/include`, `qawno/include` and sampctl `dependencies/*` are always searched when they exist."
+        },
+        "pawn.mainFile": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The gamemode that includes everything (relative to the workspace root). Its symbols are visible in every file. Empty: detected from `pawn.compiler.main`, open.mp `config.json`, `server.cfg` or sampctl `pawn.json`."
+        },
+        "pawn.compiler.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "`pawncc` to run on save; its errors and warnings become diagnostics. Empty: compiler diagnostics are off. A path with a slash (`pawno/pawncc.exe`) is relative to the workspace root, a bare name is looked up in `PATH`."
+        },
+        "pawn.compiler.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "Extra `pawncc` arguments, e.g. `[\"-;+\", \"-(+\", \"-d3\"]`. Include paths and the output file are added automatically; `-o` and `-e` are ignored."
+        },
+        "pawn.compiler.main": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "File to compile on save (relative to the workspace root). Empty: saving a module or `.inc` of the main file compiles the main file, any other `.pwn` is compiled on its own."
+        },
+        "pawn.detectIncludeFiles": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open `.inc` files outside the usual PAWN folders as PAWN when they read like PAWN (`native`/`forward`/`stock`/`public` declarations, `a_samp`/`open.mp` includes, `Float:` tags). Only plain-text files are switched."
+        },
+        "pawn.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "scope": "window",
+          "description": "Log the messages between VS Code and pawn-lsp to the output channel."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[pawn]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
+    "commands": [
+      {
+        "command": "pawn.restartServer",
+        "title": "Restart Language Server",
+        "category": "PAWN"
+      },
+      {
+        "command": "pawn.showOutput",
+        "title": "Show Output",
+        "category": "PAWN"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc -p . --noEmit",
+    "compile-tests": "tsc -p tsconfig.test.json",
+    "test:unit": "pnpm run compile-tests && node --test \"out/test/unit/**/*.test.js\"",
+    "test:integration": "pnpm run build && pnpm run compile-tests && node out/test/integration/runTests.js",
+    "test": "pnpm run test:unit && pnpm run test:integration",
+    "server": "node scripts/bundle-server.mjs",
+    "package": "pnpm run typecheck && node esbuild.mjs --production && vsce package --no-dependencies --skip-license"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/vscode": "~1.91.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.6.0"
+  },
+  "packageManager": "pnpm@12.23.0"
+}
