@@ -96,8 +96,9 @@ jobs:
           - { os: windows-11-arm, rust: aarch64-pc-windows-msvc, vscode: win32-arm64 }
           - { os: ubuntu-latest, rust: x86_64-unknown-linux-musl, vscode: linux-x64 }
           - { os: ubuntu-24.04-arm, rust: aarch64-unknown-linux-musl, vscode: linux-arm64 }
-          - { os: macos-latest, rust: aarch64-apple-darwin, vscode: darwin-arm64 }
-          # native on Intel: the arm64 macOS pool is often out of capacity for a second job
+          # both on Intel, arm64 cross-compiled: jobs for the arm64 macOS pool (macos-latest) sat queued
+          # without a runner more than once, the Intel pool took every job at once
+          - { os: macos-26-intel, rust: aarch64-apple-darwin, vscode: darwin-arm64 }
           - { os: macos-26-intel, rust: x86_64-apple-darwin, vscode: darwin-x64 }
     runs-on: ${{ matrix.os }}
     env:
