@@ -5,30 +5,49 @@ import { HEAD_LINES, isPawnInclude } from './incDetect';
 import { findServer } from './server';
 
 let client: LanguageClient | undefined;
-let starting: Promise<void> | undefined;
+/** Set once a PAWN file or project asked for the server; settings changes restart it only then. */
+let wanted = false;
+let disposed = false;
+// start, restart and stop run one after another, so a server is never spawned while another one still stops
+let queue: Promise<void> = Promise.resolve();
+
+function enqueue(op: () => Promise<void>): Promise<void> {
+  queue = queue.then(op).catch((e) => output.error(`${e instanceof Error ? e.message : String(e)}`));
+  return queue;
+}
 let output: vscode.LogOutputChannel;
+/** `.inc` files this extension switched to PAWN; switching one back by hand is not undone. */
+const switched = new Set<string>();
 
 function workspaceRoot(): vscode.WorkspaceFolder | undefined {
   // pawn-lsp works on the first workspace folder, like it does in every other editor
   return vscode.workspace.workspaceFolders?.[0];
 }
 
+// settings.json is not checked against the schema: a mistyped value must not break the start, and the server drops
+// all options when one of them has the wrong type
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
 function readSettings() {
   const root = workspaceRoot();
   const c = vscode.workspace.getConfiguration('pawn', root?.uri);
   return {
-    serverPath: c.get<string>('server.path', ''),
+    serverPath: str(c.get('server.path')),
     settings: {
-      includePaths: c.get<string[]>('includePaths', []),
-      mainFile: c.get<string>('mainFile', ''),
-      compilerPath: c.get<string>('compiler.path', ''),
-      compilerArgs: c.get<string[]>('compiler.args', []),
-      compilerMain: c.get<string>('compiler.main', ''),
+      includePaths: strings(c.get('includePaths')),
+      mainFile: str(c.get('mainFile')),
+      compilerPath: str(c.get('compiler.path')),
+      compilerArgs: strings(c.get('compiler.args')),
+      compilerMain: str(c.get('compiler.main')),
     },
   };
 }
 
 async function start(context: vscode.ExtensionContext): Promise<void> {
+  if (disposed || client) {
+    return;
+  }
   const root = workspaceRoot();
   const { serverPath, settings } = readSettings();
   const found = findServer({
@@ -39,16 +58,20 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   if (!('path' in found)) {
     output.error(`pawn-lsp not found. Tried:\n  ${found.tried.join('\n  ')}`);
     const where = serverPath.trim() ? `at "${serverPath}" (pawn.server.path)` : 'next to the extension, in PATH or in ~/.cargo/bin';
-    const pick = await vscode.window.showErrorMessage(
-      `PAWN: pawn-lsp was not found ${where}. Install it with \`cargo install --path .\` in the pawn-lsp repository or set pawn.server.path.`,
-      'Open Settings',
-      'Show Output',
-    );
-    if (pick === 'Open Settings') {
-      void vscode.commands.executeCommand('workbench.action.openSettings', 'pawn.server.path');
-    } else if (pick === 'Show Output') {
-      output.show();
-    }
+    // not awaited: the notification stays open until it is dismissed, and activation and restarts must not wait for it
+    void vscode.window
+      .showErrorMessage(
+        `PAWN: pawn-lsp was not found ${where}. Install it with \`cargo install --path .\` in the pawn-lsp repository or set pawn.server.path.`,
+        'Open Settings',
+        'Show Output',
+      )
+      .then((pick) => {
+        if (pick === 'Open Settings') {
+          void vscode.commands.executeCommand('workbench.action.openSettings', 'pawn.server.path');
+        } else if (pick === 'Show Output') {
+          output.show();
+        }
+      });
     return;
   }
   output.info(`Starting ${found.path}`);
@@ -62,12 +85,11 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     outputChannel: output,
   };
   const c = new LanguageClient('pawn', 'PAWN Language Server', serverOptions, clientOptions);
-  client = c;
   try {
     await c.start();
+    client = c;
   } catch (e) {
     output.error(`pawn-lsp failed to start: ${e instanceof Error ? e.message : String(e)}`);
-    client = undefined;
     void vscode.window.showErrorMessage('PAWN: pawn-lsp failed to start. See the output for details.', 'Show Output').then((p) => {
       if (p) {
         output.show();
@@ -76,29 +98,42 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   }
 }
 
-function ensureStarted(context: vscode.ExtensionContext): Promise<void> {
-  starting ??= start(context);
-  return starting;
+async function stop(): Promise<void> {
+  const c = client;
+  client = undefined;
+  await c?.stop().catch(() => undefined);
 }
 
-async function restart(context: vscode.ExtensionContext): Promise<void> {
-  await starting;
-  const old = client;
-  client = undefined;
-  starting = undefined;
-  if (old) {
-    await old.stop().catch(() => undefined);
+function ensureStarted(context: vscode.ExtensionContext): Promise<void> {
+  if (wanted) {
+    return queue;
   }
-  await ensureStarted(context);
+  wanted = true;
+  return enqueue(() => start(context));
+}
+
+function restart(context: vscode.ExtensionContext): Promise<void> {
+  wanted = true;
+  return enqueue(async () => {
+    await stop();
+    await start(context);
+  });
 }
 
 /** Opens a plain-text `.inc` that reads like PAWN as PAWN; see incDetect.ts. */
 function detectInclude(doc: vscode.TextDocument): void {
-  if (doc.languageId !== 'plaintext' || doc.uri.scheme !== 'file' || !vscode.workspace.getConfiguration('pawn').get('detectIncludeFiles', true)) {
+  const key = doc.uri.toString();
+  if (
+    doc.languageId !== 'plaintext' ||
+    doc.uri.scheme !== 'file' ||
+    switched.has(key) ||
+    !vscode.workspace.getConfiguration('pawn').get('detectIncludeFiles', true)
+  ) {
     return;
   }
   const head = doc.getText(new vscode.Range(0, 0, Math.min(doc.lineCount, HEAD_LINES), 0));
   if (isPawnInclude(doc.uri.fsPath, head)) {
+    switched.add(key);
     void vscode.languages.setTextDocumentLanguage(doc, 'pawn');
   }
 }
@@ -116,7 +151,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (starting && RESTART_SETTINGS.some((s) => e.affectsConfiguration(s))) {
+      if (wanted && RESTART_SETTINGS.some((s) => e.affectsConfiguration(s))) {
         void restart(context);
       }
     }),
@@ -124,12 +159,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   vscode.workspace.textDocuments.forEach(detectInclude);
 
   // the server also answers workspace symbol searches, so start it in a PAWN project even before a file is opened
+  // no exclude argument: an explicit one would replace files.exclude, and this also runs in unrelated workspaces
+  // (activation on plain-text files for the .inc detection)
   const pawnOpen = vscode.workspace.textDocuments.some((d) => d.languageId === 'pawn');
-  if (pawnOpen || (await vscode.workspace.findFiles('**/*.{pwn,pawn}', '**/node_modules/**', 1)).length) {
+  if (pawnOpen || (vscode.workspace.workspaceFolders?.length && (await vscode.workspace.findFiles('**/*.{pwn,pawn}', undefined, 1)).length)) {
     await ensureStarted(context);
   }
 }
 
-export async function deactivate(): Promise<void> {
-  await client?.stop();
+export function deactivate(): Promise<void> {
+  disposed = true;
+  return enqueue(stop);
 }

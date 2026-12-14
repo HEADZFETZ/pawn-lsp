@@ -80,9 +80,11 @@ const tests: [string, () => Promise<void>][] = [
         doc.uri,
         new vscode.Position(11, 4),
       );
-      const labels = list.items.map((i) => (typeof i.label === 'string' ? i.label : i.label.label));
-      assert.ok(labels.includes('UtilAdd'), 'UtilAdd from include/util.inc');
-      assert.ok(labels.includes('AddOne'), 'AddOne from the file itself');
+      // both names are words of gm.pwn, so VS Code's word completion would offer them too: only the server says Function
+      const fn = (name: string) =>
+        list.items.some((i) => (typeof i.label === 'string' ? i.label : i.label.label) === name && i.kind === vscode.CompletionItemKind.Function);
+      assert.ok(fn('UtilAdd'), 'UtilAdd from include/util.inc');
+      assert.ok(fn('AddOne'), 'AddOne from the file itself');
     },
   ],
   [
@@ -115,6 +117,10 @@ const tests: [string, () => Promise<void>][] = [
       await waitFor('language switch', () =>
         vscode.workspace.textDocuments.find((d) => d.uri.toString() === lib.uri.toString() && d.languageId === 'pawn'),
       );
+      // switching it back by hand sticks
+      const plain = await vscode.languages.setTextDocumentLanguage(lib, 'plaintext');
+      await new Promise((r) => setTimeout(r, 500));
+      assert.equal(vscode.workspace.textDocuments.find((d) => d.uri.toString() === plain.uri.toString())?.languageId, 'plaintext');
       const notes = await vscode.workspace.openTextDocument(file('misc/notes.inc'));
       await new Promise((r) => setTimeout(r, 500));
       assert.equal(vscode.workspace.textDocuments.find((d) => d.uri.toString() === notes.uri.toString())?.languageId, 'plaintext');
