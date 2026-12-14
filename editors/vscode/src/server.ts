@@ -23,6 +23,45 @@ function expandHome(p: string): string {
   return p === '~' || p.startsWith('~/') || p.startsWith('~\\') ? path.join(os.homedir(), p.slice(1)) : p;
 }
 
+/**
+ * Absolute PATH entries. Windows allows quoted ones: "C:\Program Files\pawn-lsp". Relative entries like `.` are
+ * resolved against the working directory of whoever looks them up, which for pawn-lsp and pawncc is inside the
+ * workspace, so they are skipped.
+ */
+function pathDirs(env: NodeJS.ProcessEnv): string[] {
+  return (env.PATH ?? env.Path ?? '')
+    .split(path.delimiter)
+    .map((d) => d.replace(/^"(.*)"$/, '$1'))
+    .filter((d) => path.isAbsolute(d));
+}
+
+/**
+ * `pawn.compiler.path` as it may be passed to pawn-lsp, or undefined for no compiler. A trusted workspace gets it
+ * unchanged. Otherwise the workspace must not be able to supply the program: pawn-lsp resolves a path with a slash
+ * against the workspace root, and a bare name searched in PATH by pawncc's process could hit a relative entry like
+ * `.` in the folder it compiles in. So such paths are refused and a bare name is looked up here, in absolute PATH
+ * entries only.
+ */
+export function compilerForWorkspace(configured: string, trusted: boolean, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const p = configured.trim();
+  if (!p || trusted || path.isAbsolute(p)) {
+    return p || undefined;
+  }
+  if (/[\\/]/.test(p)) {
+    return undefined;
+  }
+  // like Rust's Command on Windows, which adds .exe to a name without extension
+  const names = process.platform === 'win32' && !path.extname(p) ? [`${p}.exe`, p] : [p];
+  for (const dir of pathDirs(env)) {
+    for (const name of names) {
+      if (isExecutable(path.join(dir, name))) {
+        return path.join(dir, name);
+      }
+    }
+  }
+  return undefined;
+}
+
 export interface Lookup {
   /** `pawn.server.path` */
   configured: string;
@@ -59,10 +98,7 @@ export function findServer(l: Lookup): { path: string } | { tried: string[]; unt
   if (bundled) {
     return bundled;
   }
-  // Windows allows quoted PATH entries: "C:\Program Files\pawn-lsp". Relative entries like `.` would be
-  // resolved against the workspace the server starts in, so they are skipped.
-  const dirs = (env.PATH ?? env.Path ?? '').split(path.delimiter).map((d) => d.replace(/^"(.*)"$/, '$1'));
-  for (const dir of dirs.filter((d) => path.isAbsolute(d))) {
+  for (const dir of pathDirs(env)) {
     const found = check(path.join(dir, BINARY));
     if (found) {
       return found;

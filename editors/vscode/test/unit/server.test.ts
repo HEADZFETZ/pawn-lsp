@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { BINARY, findServer } from '../../src/server';
+import { BINARY, compilerForWorkspace, findServer } from '../../src/server';
 
 function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'pawn-vscode-'));
@@ -82,4 +82,21 @@ test('relative PATH entries are skipped: they would resolve inside the workspace
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const r = findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env: { ...noPath, PATH: ['.', 'bin'].join(path.delimiter) } });
   assert.ok('tried' in r && !r.tried.some((p) => !path.isAbsolute(p)), JSON.stringify(r));
+});
+
+test('an untrusted workspace cannot supply the compiler', (t) => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = process.platform === 'win32' ? 'pawncc.exe' : 'pawncc';
+  const inPath = touch(path.join(dir, 'bin', exe));
+  const env = { PATH: ['.', path.join(dir, 'bin')].join(path.delimiter) };
+  // trusted: unchanged, pawn-lsp resolves it as before
+  assert.equal(compilerForWorkspace('pawno/pawncc.exe', true, env), 'pawno/pawncc.exe');
+  assert.equal(compilerForWorkspace('pawncc', true, env), 'pawncc');
+  // untrusted: a path relative to the workspace is refused, a bare name becomes an absolute PATH hit
+  assert.equal(compilerForWorkspace('pawno/pawncc.exe', false, env), undefined);
+  assert.equal(compilerForWorkspace('pawncc', false, env), inPath);
+  assert.equal(compilerForWorkspace('pawncc', false, { PATH: '.' }), undefined);
+  assert.equal(compilerForWorkspace(inPath, false, env), inPath);
+  assert.equal(compilerForWorkspace(' ', false, env), undefined);
 });

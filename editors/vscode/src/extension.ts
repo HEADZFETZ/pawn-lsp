@@ -1,9 +1,9 @@
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
-import { initializationOptions, isWorkspaceRelative, RESTART_SETTINGS } from './config';
+import { initializationOptions, RESTART_SETTINGS } from './config';
 import { HEAD_LINES, isPawnInclude } from './incDetect';
-import { findServer } from './server';
+import { compilerForWorkspace, findServer } from './server';
 
 let client: LanguageClient | undefined;
 /** Set once a PAWN file or project asked for the server; settings changes restart it only then. */
@@ -88,8 +88,11 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
       });
     return;
   }
-  if (!trusted && isWorkspaceRelative(settings.compilerPath.trim())) {
-    output.warn(`pawn.compiler.path "${settings.compilerPath}" is relative to the workspace, which is not trusted: compiler off`);
+  const compilerPath = compilerForWorkspace(settings.compilerPath, trusted);
+  if (settings.compilerPath.trim() && !compilerPath) {
+    output.warn(`pawn.compiler.path "${settings.compilerPath}" may resolve inside the workspace, which is not trusted: compiler off`);
+  } else if (compilerPath && compilerPath !== settings.compilerPath.trim()) {
+    output.info(`pawn.compiler.path "${settings.compilerPath}" resolved to ${compilerPath} (workspace not trusted)`);
   }
   output.info(`Starting ${found.path}`);
   // spawned here and not by the client, so a start that hangs can be ended
@@ -104,7 +107,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   };
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: 'file', language: 'pawn' }],
-    initializationOptions: initializationOptions(settings, trusted),
+    initializationOptions: initializationOptions({ ...settings, compilerPath: compilerPath ?? '' }),
     outputChannel: output,
   };
   const c = new LanguageClient('pawn', 'PAWN Language Server', serverOptions, clientOptions);
