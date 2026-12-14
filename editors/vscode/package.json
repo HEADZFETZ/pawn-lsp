@@ -28,6 +28,21 @@
     "workspaceContains:**/*.{pwn,pawn}",
     "onLanguage:plaintext"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In Restricted Mode the server and pawncc paths and arguments are only taken from user settings, not from the workspace.",
+      "restrictedConfigurations": [
+        "pawn.server.path",
+        "pawn.compiler.path",
+        "pawn.compiler.args"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "pawn-lsp reads the project from disk."
+    }
+  },
   "contributes": {
     "languages": [
       {
@@ -84,7 +99,7 @@
           "type": "string",
           "default": "",
           "scope": "resource",
-          "markdownDescription": "The gamemode that includes everything (relative to the workspace root). Its symbols are visible in every file. Empty: detected from `pawn.compiler.main`, open.mp `config.json`, `server.cfg` or sampctl `pawn.json`."
+          "markdownDescription": "The gamemode that includes everything (relative to the workspace root). Its symbols are visible in every file. Empty: detected from `pawn.compiler.main` (only sent while `pawn.compiler.path` is set), open.mp `config.json`, `server.cfg` or sampctl `pawn.json`."
         },
         "pawn.compiler.path": {
           "type": "string",
@@ -115,13 +130,12 @@
         "pawn.trace.server": {
           "type": "string",
           "enum": [
-            "off",
             "messages",
             "verbose"
           ],
-          "default": "off",
+          "default": "messages",
           "scope": "window",
-          "description": "Log the messages between VS Code and pawn-lsp to the output channel."
+          "markdownDescription": "How much of the traffic between VS Code and pawn-lsp is logged. Logging happens only while the log level of the `PAWN LSP` output is Trace (**Developer: Set Log Level...**)."
         }
       }
     },
