@@ -25,7 +25,8 @@ const repo = join(ext, '..', '..');
 // all files are checked before any is written; \r?\n because Windows checkouts may have CRLF
 const edits = [
   [join(ext, 'package.json'), /^(  "version": )"[^"]*"/m],
-  [join(repo, 'Cargo.toml'), /^(\[package\][^[]*?\r?\nversion = )"[^"]*"/m],
+  // anywhere in [package] up to the next section header; arrays like keywords = [...] may come before it
+  [join(repo, 'Cargo.toml'), /^(\[package\](?:(?!\r?\n\[)[\s\S])*?\r?\nversion = )"[^"]*"/m],
   [join(repo, 'Cargo.lock'), /(\r?\nname = "pawn-lsp"\r?\nversion = )"[^"]*"/],
 ].map(([file, pattern]) => {
   const text = readFileSync(file, 'utf8');
