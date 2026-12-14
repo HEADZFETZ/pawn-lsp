@@ -1,0 +1,170 @@
+name: CI
+
+# Pull requests: test, then build temporary VSIX packages versioned <package.json version>-pr.<number>.<UTC timestamp>.
+# Tags vX.Y.Z (SemVer, prereleases like v1.0.0-rc.1 included): test, build VSIX packages with that version and
+# attach them to a GitHub release. Pushes to master: test and build <version>-dev.<UTC timestamp>, so the merge result
+# is checked and the caches are saved where every pull request can read them.
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  EXT_DIR: editors/vscode
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          base=$(node -p "require('./$EXT_DIR/package.json').version")
+          stamp=$(date -u +%Y%m%d%H%M%S)
+          release=false
+          case "$GITHUB_REF" in
+            refs/tags/v*) version="${GITHUB_REF_NAME#v}"; release=true ;;
+            *) if [ -n "$PR" ]; then version="$base-pr.$PR.$stamp"; else version="$base-dev.$stamp"; fi ;;
+          esac
+          # a tag that is no SemVer version fails before anything is built
+          node "$EXT_DIR/scripts/set-version.mjs" --check "$version"
+          # a prerelease has a - before any +build part: 1.0.0-rc.1, not 1.0.0+build-1
+          case "${version%%+*}" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          {
+            echo "version=$version"
+            echo "release=$release"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "### Version \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Server tests
+        run: cargo test --locked
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: ${{ env.EXT_DIR }}/package.json
+          cache: true
+          cache_dependency_path: ${{ env.EXT_DIR }}/pnpm-lock.yaml
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ${{ env.EXT_DIR }}/.node-version
+          package-manager-cache: false
+      - name: Install
+        working-directory: ${{ env.EXT_DIR }}
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck and unit tests
+        working-directory: ${{ env.EXT_DIR }}
+        run: pnpm run typecheck && pnpm run test:unit
+      - name: Integration tests in VS Code
+        working-directory: ${{ env.EXT_DIR }}
+        run: |
+          pnpm run server
+          xvfb-run -a pnpm run test:integration
+
+  package:
+    needs: [version, test]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, rust: x86_64-pc-windows-msvc, vscode: win32-x64 }
+          - { os: windows-11-arm, rust: aarch64-pc-windows-msvc, vscode: win32-arm64 }
+          - { os: ubuntu-latest, rust: x86_64-unknown-linux-musl, vscode: linux-x64 }
+          - { os: ubuntu-24.04-arm, rust: aarch64-unknown-linux-musl, vscode: linux-arm64 }
+          - { os: macos-latest, rust: aarch64-apple-darwin, vscode: darwin-arm64 }
+          # native on Intel: the arm64 macOS pool is often out of capacity for a second job
+          - { os: macos-26-intel, rust: x86_64-apple-darwin, vscode: darwin-x64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # no VC++ runtime needed on Windows; musl builds on Linux are static anyway
+      RUSTFLAGS: ${{ contains(matrix.rust, 'windows') && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.rust }}
+      - name: musl tools
+        if: contains(matrix.rust, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: ${{ env.EXT_DIR }}/package.json
+          cache: true
+          cache_dependency_path: ${{ env.EXT_DIR }}/pnpm-lock.yaml
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ${{ env.EXT_DIR }}/.node-version
+          package-manager-cache: false
+      - name: Set version
+        working-directory: ${{ env.EXT_DIR }}
+        run: node scripts/set-version.mjs "$VERSION"
+      - name: Install
+        working-directory: ${{ env.EXT_DIR }}
+        run: pnpm install --frozen-lockfile
+      - name: Build server
+        working-directory: ${{ env.EXT_DIR }}
+        run: node scripts/bundle-server.mjs ${{ matrix.rust }}
+      - name: Package VSIX
+        working-directory: ${{ env.EXT_DIR }}
+        run: pnpm run package --target ${{ matrix.vscode }} --out "pawn-lsp-${{ matrix.vscode }}-$VERSION.vsix"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pawn-lsp-${{ matrix.vscode }}-${{ env.VERSION }}
+          path: ${{ env.EXT_DIR }}/*.vsix
+          if-no-files-found: error
+          # PR builds are temporary; release builds live on in the GitHub release
+          retention-days: ${{ needs.version.outputs.release == 'true' && 30 || 7 }}
+
+  release:
+    if: needs.version.outputs.release == 'true'
+    needs: [version, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          # a re-run of the tag build replaces the packages of the existing release
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber dist/*.vsix
+          else
+            flags=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME")
+            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${flags[@]}" dist/*.vsix
+          fi
