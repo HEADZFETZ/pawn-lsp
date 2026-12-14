@@ -9,9 +9,10 @@ function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'pawn-vscode-'));
 }
 
+/** An empty executable: the lookup skips files without the execute bit on Unix. */
 function touch(p: string): string {
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, '');
+  fs.writeFileSync(p, '', { mode: 0o755 });
   return p;
 }
 
@@ -62,7 +63,6 @@ test('a pawn-lsp without the execute bit is skipped', { skip: process.platform =
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.chmodSync(touch(path.join(dir, 'ext', 'server', BINARY)), 0o644);
   const inPath = touch(path.join(dir, 'bin', BINARY));
-  fs.chmodSync(inPath, 0o755);
   const env = { ...noPath, PATH: path.join(dir, 'bin') };
   assert.deepEqual(findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env }), { path: inPath });
 });
