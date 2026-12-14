@@ -32,7 +32,8 @@ then `pawn-lsp` in `PATH` or in `~/.cargo/bin` (`cargo install --path .` in the 
 | `pawn.trace.server` | | `messages` or `verbose`; logged while the `PAWN LSP` output's log level is Trace |
 
 The server reads its options on start; changing them restarts it. With several workspace folders the first one is
-the project root. In Restricted Mode the server and compiler paths and arguments come only from user settings.
+the project root. In Restricted Mode the server and compiler paths and arguments come only from user settings, and a
+server or compiler path relative to the workspace is used only once the workspace is trusted.
 Commands: **PAWN: Restart Language Server**, **PAWN: Show Output**.
 
 ```jsonc

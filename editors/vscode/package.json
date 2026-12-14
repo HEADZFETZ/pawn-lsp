@@ -31,7 +31,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In Restricted Mode the server and pawncc paths and arguments are only taken from user settings, not from the workspace.",
+      "description": "In Restricted Mode the server and pawncc paths and arguments are only taken from user settings, and paths relative to the workspace are not used until it is trusted.",
       "restrictedConfigurations": [
         "pawn.server.path",
         "pawn.compiler.path",

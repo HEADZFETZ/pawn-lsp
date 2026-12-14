@@ -28,6 +28,8 @@ export interface Lookup {
   configured: string;
   extensionPath: string;
   workspaceRoot?: string;
+  /** `vscode.workspace.isTrusted`: an untrusted workspace must not supply the executable */
+  trusted?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -36,7 +38,7 @@ export interface Lookup {
  * `~/.cargo/bin` (where `cargo install` puts it; editors started from a desktop shortcut often lack it in `PATH`).
  * Returns the candidates that were tried when none exists.
  */
-export function findServer(l: Lookup): { path: string } | { tried: string[] } {
+export function findServer(l: Lookup): { path: string } | { tried: string[]; untrusted?: string } {
   const env = l.env ?? process.env;
   const tried: string[] = [];
   const check = (p: string) => {
@@ -46,6 +48,9 @@ export function findServer(l: Lookup): { path: string } | { tried: string[] } {
   if (l.configured.trim()) {
     let p = expandHome(l.configured.trim());
     if (!path.isAbsolute(p) && l.workspaceRoot) {
+      if (l.trusted === false) {
+        return { tried, untrusted: p };
+      }
       p = path.join(l.workspaceRoot, p);
     }
     return check(p) ?? { tried };
@@ -54,9 +59,10 @@ export function findServer(l: Lookup): { path: string } | { tried: string[] } {
   if (bundled) {
     return bundled;
   }
-  // Windows allows quoted PATH entries: "C:\Program Files\pawn-lsp"
+  // Windows allows quoted PATH entries: "C:\Program Files\pawn-lsp". Relative entries like `.` would be
+  // resolved against the workspace the server starts in, so they are skipped.
   const dirs = (env.PATH ?? env.Path ?? '').split(path.delimiter).map((d) => d.replace(/^"(.*)"$/, '$1'));
-  for (const dir of dirs.filter(Boolean)) {
+  for (const dir of dirs.filter((d) => path.isAbsolute(d))) {
     const found = check(path.join(dir, BINARY));
     if (found) {
       return found;

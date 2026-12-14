@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
-import { initializationOptions, RESTART_SETTINGS } from './config';
+import { initializationOptions, isWorkspaceRelative, RESTART_SETTINGS } from './config';
 import { HEAD_LINES, isPawnInclude } from './incDetect';
 import { findServer } from './server';
 
@@ -50,11 +50,20 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   }
   const root = workspaceRoot();
   const { serverPath, settings } = readSettings();
+  const trusted = vscode.workspace.isTrusted;
   const found = findServer({
     configured: serverPath,
     extensionPath: context.extensionPath,
     workspaceRoot: root?.uri.fsPath,
+    trusted,
   });
+  if ('untrusted' in found && found.untrusted) {
+    output.warn(`pawn.server.path "${serverPath}" is relative to the workspace, which is not trusted: not started`);
+    void vscode.window.showWarningMessage(
+      'PAWN: pawn.server.path is relative to the workspace. pawn-lsp starts once you trust the workspace.',
+    );
+    return;
+  }
   if (!('path' in found)) {
     output.error(`pawn-lsp not found. Tried:\n  ${found.tried.join('\n  ')}`);
     const where = serverPath.trim() ? `at "${serverPath}" (pawn.server.path)` : 'next to the extension, in PATH or in ~/.cargo/bin';
@@ -74,6 +83,9 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
       });
     return;
   }
+  if (!trusted && isWorkspaceRelative(settings.compilerPath.trim())) {
+    output.warn(`pawn.compiler.path "${settings.compilerPath}" is relative to the workspace, which is not trusted: compiler off`);
+  }
   output.info(`Starting ${found.path}`);
   const serverOptions: ServerOptions = {
     command: found.path,
@@ -81,7 +93,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   };
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: 'file', language: 'pawn' }],
-    initializationOptions: initializationOptions(settings),
+    initializationOptions: initializationOptions(settings, trusted),
     outputChannel: output,
   };
   const c = new LanguageClient('pawn', 'PAWN Language Server', serverOptions, clientOptions);
@@ -148,6 +160,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       detectInclude(doc);
       if (doc.languageId === 'pawn') {
         void ensureStarted(context);
+      }
+    }),
+    // a server or compiler path relative to the workspace may be used once the workspace is trusted
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      if (wanted) {
+        void restart(context);
       }
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {

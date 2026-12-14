@@ -66,3 +66,20 @@ test('a pawn-lsp without the execute bit is skipped', { skip: process.platform =
   const env = { ...noPath, PATH: path.join(dir, 'bin') };
   assert.deepEqual(findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env }), { path: inPath });
 });
+
+test('an untrusted workspace cannot supply the server through a relative pawn.server.path', (t) => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  touch(path.join(dir, 'ws', 'tools', BINARY));
+  const base = { extensionPath: path.join(dir, 'ext'), workspaceRoot: path.join(dir, 'ws'), env: noPath, trusted: false };
+  assert.deepEqual(findServer({ ...base, configured: `tools/${BINARY}` }), { tried: [], untrusted: `tools/${BINARY}` });
+  const abs = touch(path.join(dir, 'own', BINARY));
+  assert.deepEqual(findServer({ ...base, configured: abs }), { path: abs });
+});
+
+test('relative PATH entries are skipped: they would resolve inside the workspace', (t) => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const r = findServer({ configured: '', extensionPath: path.join(dir, 'ext'), env: { ...noPath, PATH: ['.', 'bin'].join(path.delimiter) } });
+  assert.ok('tried' in r && !r.tried.some((p) => !path.isAbsolute(p)), JSON.stringify(r));
+});
