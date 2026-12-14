@@ -15,8 +15,8 @@ includes, `Float:` tags); turn that off with `pawn.detectIncludeFiles`.
 
 ## Server
 
-Release builds of the extension bundle `pawn-lsp` for their platform. Without a bundled binary the extension looks for
-`pawn-lsp` in `PATH` and in `~/.cargo/bin` (`cargo install --path .` in the repository), or uses `pawn.server.path`.
+`pawn.server.path` picks the server. When it is empty, the extension uses the `pawn-lsp` bundled in release builds,
+then `pawn-lsp` in `PATH` or in `~/.cargo/bin` (`cargo install --path .` in the repository).
 
 ## Settings
 
@@ -29,10 +29,11 @@ Release builds of the extension bundle `pawn-lsp` for their platform. Without a 
 | `pawn.compiler.main` | `compiler.main` | file to compile on save |
 | `pawn.server.path` | | `pawn-lsp` executable |
 | `pawn.detectIncludeFiles` | | switch PAWN-like `.inc` files to PAWN |
-| `pawn.trace.server` | | log LSP traffic to the `PAWN LSP` output |
+| `pawn.trace.server` | | `messages` or `verbose`; logged while the `PAWN LSP` output's log level is Trace |
 
 The server reads its options on start; changing them restarts it. With several workspace folders the first one is
-the project root. Commands: **PAWN: Restart Language Server**, **PAWN: Show Output**.
+the project root. In Restricted Mode the server and compiler paths and arguments come only from user settings.
+Commands: **PAWN: Restart Language Server**, **PAWN: Show Output**.
 
 ```jsonc
 // .vscode/settings.json

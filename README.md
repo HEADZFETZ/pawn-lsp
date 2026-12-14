@@ -84,8 +84,8 @@ code --install-extension pawn-lsp-win32-x64-1.2.3.vsix
 ```
 
 Settings map to the `initializationOptions` above: `pawn.includePaths`, `pawn.mainFile`, `pawn.compiler.path`,
-`pawn.compiler.args`, `pawn.compiler.main`. Without a bundled server the extension uses `pawn.server.path`, `PATH`
-or `~/.cargo/bin`. Build a VSIX yourself with [pnpm](https://pnpm.io):
+`pawn.compiler.args`, `pawn.compiler.main`. `pawn.server.path` picks the server; when it is empty, the extension uses
+the bundled one, then `pawn-lsp` in `PATH` or `~/.cargo/bin`. Build a VSIX yourself with [pnpm](https://pnpm.io):
 
 ```sh
 cd editors/vscode
