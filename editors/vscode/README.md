@@ -1,6 +1,6 @@
 # PAWN LSP for VS Code
 
-PAWN (SA-MP / open.mp) support for VS Code, powered by [pawn-lsp](https://github.com/hnstcK/pawn-lsp).
+PAWN (SA-MP / open.mp) support for VS Code, powered by [pawn-lsp](https://github.com/HEADZFETZ/pawn-lsp).
 
 - Syntax highlighting for `.pwn`, `.pawn` and `.inc` (format specifiers, `{FF0000}` colour codes, tags, preprocessor)
 - Completion, hover with doc comments, signature help and parameter inlay hints
@@ -47,5 +47,5 @@ Commands: **PAWN: Restart Language Server**, **PAWN: Show Output**.
 }
 ```
 
-See the [repository README](https://github.com/hnstcK/pawn-lsp#readme) for how the server resolves includes and
+See the [repository README](https://github.com/HEADZFETZ/pawn-lsp#readme) for how the server resolves includes and
 picks the file to compile.

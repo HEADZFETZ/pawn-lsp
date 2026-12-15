@@ -30,7 +30,7 @@ Default include paths (if they exist): `<root>/include`, `<root>/pawno/include`,
 ## Install
 
 Prebuilt servers for Windows, Linux and macOS (x64 and arm64) are attached to the
-[GitHub releases](https://github.com/hnstcK/pawn-lsp/releases) as `pawn-lsp-<target>-<version>.zip` (Windows) or
+[GitHub releases](https://github.com/HEADZFETZ/pawn-lsp/releases) as `pawn-lsp-<target>-<version>.zip` (Windows) or
 `.tar.gz`; put `pawn-lsp` somewhere in your `PATH` (or point your LSP client at it). The Linux builds are static (musl)
 and run on any distribution. To build it yourself:
 
@@ -82,7 +82,7 @@ set rtp+=/path/to/pawn-lsp/editors/vim                        " Vim (before `fil
 `editors/vscode` is an extension that starts pawn-lsp and adds what the server does not: a TextMate grammar (the
 counterpart of the Vim syntax file), comment/bracket rules, settings and the `.inc` detection of the Vim plugin.
 Release VSIX packages (one per platform, with the server bundled) are attached to the
-[GitHub releases](https://github.com/hnstcK/pawn-lsp/releases); pull requests get temporary builds as CI artifacts.
+[GitHub releases](https://github.com/HEADZFETZ/pawn-lsp/releases); pull requests get temporary builds as CI artifacts.
 
 ```sh
 code --install-extension pawn-lsp-win32-x64-1.2.3.vsix
