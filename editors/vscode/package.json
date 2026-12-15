@@ -3,10 +3,10 @@
   "displayName": "PAWN LSP",
   "description": "PAWN (SA-MP / open.mp) language support powered by pawn-lsp: completion, navigation, rename, semantic highlighting and pawncc diagnostics",
   "version": "0.1.1",
-  "publisher": "hnstcK",
+  "publisher": "HEADZFETZ",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hnstcK/pawn-lsp.git",
+    "url": "https://github.com/HEADZFETZ/pawn-lsp.git",
     "directory": "editors/vscode"
   },
   "engines": {
